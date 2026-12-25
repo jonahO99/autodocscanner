@@ -1,0 +1,11 @@
+Blattmodell (Gewichte in index.html)
+
+Das Modell wurde für diese App von Grund auf trainiert. Es enthält keine fremden Modellgewichte.
+
+Übungsmaterial:
+- künstlich erzeugte Szenen
+- Fotos aus Open Images V7 (https://storage.googleapis.com/openimages/web/index.html)
+  Fotos: laut Datensatz lizenziert unter CC BY 2.0 (https://creativecommons.org/licenses/by/2.0/)
+  Masken und Beschriftungen: Google LLC, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+
+Die Fotos selbst sind weder in der App noch in diesem Verzeichnis enthalten.

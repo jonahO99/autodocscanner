@@ -21,3 +21,7 @@ Dokumentenscanner für iPad und iPhone, der vollständig auf dem Gerät läuft. 
 | `ocr/` | Texterkennung (Tesseract als WebAssembly) |
 | `lang/` | Sprachdaten für die Texterkennung |
 | `lizenzen/` | Lizenzen der verwendeten Fremdbestandteile |
+
+## Blatterkennung
+
+Ein kleines, eigens trainiertes Bildmodell (rund 360.000 Parameter, in `index.html` enthalten) findet das Blatt und den Buchfalz. Eine Kantensuche bestimmt danach die genauen Ecken. Trainiert wurde es mit künstlich erzeugten Szenen und mit Fotos aus dem Datensatz [Open Images](https://storage.googleapis.com/openimages/web/index.html) (Fotos: CC BY 2.0, Beschriftungen von Google: CC BY 4.0). Die Trainingsfotos selbst sind nicht enthalten.
