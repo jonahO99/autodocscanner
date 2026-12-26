@@ -1,4 +1,4 @@
-# AutoDocScanner
+# Flauve
 
 Dokumentenscanner für iPad und iPhone, der vollständig auf dem Gerät läuft. Fotos und Texte werden nirgendwohin übertragen.
 

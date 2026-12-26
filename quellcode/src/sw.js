@@ -1,4 +1,4 @@
-/* AutoDocScanner: hält die App für den Flugmodus auf dem Gerät. */
+/* Flauve: hält die App für den Flugmodus auf dem Gerät. */
 "use strict";
 
 const APP_CACHE = "autodocscanner-app-@@VERSION@@";

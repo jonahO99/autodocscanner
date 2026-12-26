@@ -166,7 +166,9 @@ button:disabled { cursor: default; }
   background: var(--bar); border-right: 1px solid var(--bar-line);
 }
 .sidebar > * { flex: none; }
-.brand { display: flex; align-items: center; gap: 12px; padding: 0 2px; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+.brand { display: flex; align-items: center; gap: 12px; padding: 0 2px; }
+/* Schriftzug: Unbounded, eingebettet sind nur die Buchstaben des Namens */
+.brand span { font: 700 24px/1 "Flauve Schriftzug", -apple-system, system-ui, sans-serif; letter-spacing: -0.03em; }
 .sheet-of-paper {
   position: relative; display: flex; flex-direction: column; justify-content: center; gap: 12px;
   margin: 28px 14px 26px; height: 234px; padding: 0 24px; background: var(--sheet, #ffffff);

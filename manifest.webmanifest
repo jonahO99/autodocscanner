@@ -1,6 +1,6 @@
 {
-  "name": "AutoDocScanner",
-  "short_name": "AutoDocScanner",
+  "name": "Flauve",
+  "short_name": "Flauve",
   "description": "Dokumente fotografieren, entzerren und als PDF sichern. Offline.",
   "lang": "de",
   "start_url": "./",

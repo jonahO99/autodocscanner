@@ -101,7 +101,7 @@ const PdfWriter = (() => {
       finish(pageIds) {
         this.object(1, "<< /Type /Catalog /Pages 2 0 R /Lang (de) /ViewerPreferences << /DisplayDocTitle true >> >>");
         this.object(2, `<< /Type /Pages /Count ${pageIds.length} /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] >>`);
-        this.object(3, `<< /Title ${encodeText(title)} /Creator (AutoDocScanner) /Producer (AutoDocScanner) /CreationDate ${formatDate(new Date())} >>`);
+        this.object(3, `<< /Title ${encodeText(title)} /Creator (Flauve) /Producer (Flauve) /CreationDate ${formatDate(new Date())} >>`);
         const total = offsets.length;
         const start = position;
         write(`xref\n0 ${total}\n0000000000 65535 f \n`);
