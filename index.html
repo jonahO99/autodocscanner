@@ -102,6 +102,12 @@
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; overscroll-behavior: none; }
+/* Vom Home-Bildschirm gestartet, ist die Seite ab iPadOS 26 um die Höhe der Statusleiste zu kurz und
+ * endet über dem unteren Rand (WebKit-Fehler 301108). Erst wenn der Inhalt so hoch wie der Bildschirm
+ * ist, gibt das System die volle Höhe frei. 100lvh verhindert, dass er höher wird und dann scrollt. */
+@media (display-mode: standalone) {
+  html, body { min-height: min(100lvh, calc(100% + env(safe-area-inset-top, 0px))); }
+}
 body {
   background: var(--ground); color: var(--text);
   font: 400 16px/1.4 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif; letter-spacing: -0.011em;
@@ -832,7 +838,7 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
   <label class="row" id="archive-expiry-row"><span>Als PDF gesicherte Scans löschen</span><select class="quiet-select" id="archive-expiry"></select></label>
   <p class="muted" id="archive-usage"></p>
   <p class="muted" id="offline-state" role="status" hidden></p>
-  <p class="muted">Version vom 26.12.2026, 21:57</p>
+  <p class="muted">Version vom 26.12.2026, 22:13</p>
 </div>
 <div class="popup adjust" id="adjust-panel" role="group" aria-label="Alle Seiten anpassen" hidden>
   <label class="slider"><span class="slider-label">Helligkeit <output id="batch-brightness-value">0</output></span><input id="batch-brightness" type="range" min="-100" max="100" value="0"></label>
