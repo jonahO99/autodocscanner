@@ -8,6 +8,8 @@ Dokumentenscanner für iPad und iPhone, der vollständig auf dem Gerät läuft. 
 - Prüfrunde: unsichere Seiten zuerst, mit bis zu drei weiteren Rahmen als „Vorschlag“
 - Rahmen enger oder weiter stellen, Hinweis bei fehlendem Rand oder Unschärfe
 - Mehrseitige A4-PDFs speichern
+- Startseite mit allen Scans, Ordnern, Suche (auch im erkannten Text) und Filtern: zu prüfen, ohne PDF, diese Woche
+- Automatisches Speichern auf dem Gerät, mehrere Fotos in Serie aufnehmen, Originalgröße für Bons und Karten
 - Gedruckten Text in 57 Sprachen mit lateinischem Alphabet erkennen und als eigenes PDF speichern
 
 ## Auf dem iPad einrichten (ab iPadOS 16.4)

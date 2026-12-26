@@ -8,6 +8,13 @@
   <symbol id="icon-adjust" viewBox="0 0 24 24"><path d="M3.500 7.500h9.200M17.800 7.500h2.700M3.500 16.500h2.700M11.300 16.500h9.200"/><circle cx="15.200" cy="7.500" r="2.500"/><circle cx="8.800" cy="16.500" r="2.500"/></symbol>
   <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.500" cy="10.500" r="6"/><path d="M15 15l5 5"/></symbol>
   <symbol id="icon-check" viewBox="0 0 24 24"><path d="M5 12.500l4.700 4.700L19.500 7"/></symbol>
+  <symbol id="icon-photos" viewBox="0 0 24 24"><path d="M5.500 5h13A1.500 1.500 0 0 1 20 6.500v11a1.500 1.500 0 0 1-1.500 1.500h-13A1.500 1.500 0 0 1 4 17.500v-11A1.500 1.500 0 0 1 5.500 5zM4 16l5-5 4 4 3-3 4 4"/><circle cx="15.500" cy="9" r="1.200"/></symbol>
+  <symbol id="icon-all" viewBox="0 0 24 24"><path d="M5 8.500h14V19H5zM7 5h10"/></symbol>
+  <symbol id="icon-review" viewBox="0 0 24 24"><path d="M12 6v7M12 17.200v.1"/></symbol>
+  <symbol id="icon-pdf" viewBox="0 0 24 24"><path d="M12 5v10M8 11.500l4 4 4-4M6 19h12"/></symbol>
+  <symbol id="icon-week" viewBox="0 0 24 24"><path d="M5 7h14v12H5zM5 11h14M9 4.500V8M15 4.500V8"/></symbol>
+  <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M4 6.500h6l2 2h8v10H4z"/></symbol>
+  <symbol id="icon-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M8.300 12v.01M12 12v.01M15.700 12v.01" stroke-width="2.200"/></symbol>
 </svg>
 
 <h1 class="visually-hidden">AutoDocScanner</h1>
@@ -15,10 +22,6 @@
 
 <header class="topbar" id="topbar">
   <button class="home" id="home-button" type="button" aria-label="Zur Startseite"><i class="logo" aria-hidden="true"></i></button>
-  <span class="app-name">AutoDocScanner</span>
-  <span class="archive-name">Ablage</span>
-  <button class="text-button" id="archive-button" type="button" hidden>Ablage</button>
-  <label class="search"><span class="visually-hidden">Ablage durchsuchen</span><svg class="icon small" aria-hidden="true"><use href="#icon-search"/></svg><input id="archive-search" type="search" placeholder="Name oder Text" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></label>
   <label class="doc-name" id="doc-name-box"><span class="visually-hidden">Name des Scans</span><input id="doc-name" type="text" autocomplete="off" autocapitalize="sentences" spellcheck="false" enterkeyhint="done" maxlength="80"></label>
   <span class="select-name" id="select-count" role="status"></span>
   <div class="group select-group"><button class="text-button" id="select-all" type="button">Alle</button><button class="button" id="select-done" type="button">Fertig</button></div>
@@ -35,25 +38,48 @@
 <input id="swap-input" type="file" accept="image/*" hidden>
 <input id="replace-input" type="file" multiple accept="image/*" hidden>
 
-<main class="stack-area" id="stack-area" aria-label="Seiten im Scan">
-  <div class="empty" id="empty">
+<div class="library" id="library">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand"><i class="logo" aria-hidden="true"></i><span>AutoDocScanner</span></div>
+    <button class="search search-start" id="search-start" type="button"><svg class="icon small" aria-hidden="true"><use href="#icon-search"/></svg><span>Suchen</span></button>
     <div class="sheet-of-paper">
       <span class="brackets wide-brackets" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-      <button class="button large" id="empty-photos" type="button">Fotos wählen</button>
-      <button class="icon-button" id="camera-button" type="button" aria-label="Kamera"><svg class="icon big"><use href="#icon-camera"/></svg></button>
-      <div class="scan-list" id="scan-list" role="group" aria-label="Offene Scans" hidden></div>
+      <button class="start-button primary" id="camera-button" type="button" aria-haspopup="true" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#icon-camera"/></svg>Scannen</button>
+      <button class="start-button" id="empty-photos" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-photos"/></svg>Fotos wählen</button>
     </div>
-    <div class="empty-foot"><span class="den" id="den" aria-hidden="true"><i class="dog laufen"></i><i class="dog schlafen"></i></span><p id="privacy-note"></p><p id="offline-state" role="status" hidden></p></div>
-  </div>
-  <ol class="grid" id="grid" hidden></ol>
-  <section class="archive" id="archive" aria-label="Ablage" hidden>
-    <div class="modes" id="folder-tabs" role="radiogroup" aria-label="Ordner" hidden></div>
-    <ol class="grid" id="archive-grid"></ol>
-    <p class="muted archive-none" id="archive-none" role="status" hidden></p>
-    <div class="archive-foot"><p id="archive-usage"></p>
-      <label id="archive-expiry-row">Gesicherte Scans löschen <select id="archive-expiry"></select></label></div>
-    <i class="peek" aria-hidden="true"></i>
-  </section>
+    <div class="filters" id="filters" role="group" aria-label="Scans filtern">
+      <button type="button" data-filter="all"><i><svg class="icon" aria-hidden="true"><use href="#icon-all"/></svg></i><strong></strong><span>Alle</span></button>
+      <button type="button" data-filter="review"><i><svg class="icon" aria-hidden="true"><use href="#icon-review"/></svg></i><strong></strong><span>Zu prüfen</span></button>
+      <button type="button" data-filter="unsaved"><i><svg class="icon" aria-hidden="true"><use href="#icon-pdf"/></svg></i><strong></strong><span>Ohne PDF</span></button>
+      <button type="button" data-filter="week"><i><svg class="icon" aria-hidden="true"><use href="#icon-week"/></svg></i><strong></strong><span>Diese Woche</span></button>
+    </div>
+    <section class="recent" id="recent"><h2>Zuletzt</h2><ol class="covers" id="recent-grid"></ol></section>
+    <section class="folders" id="folders"><h2>Ordner</h2><ul class="folder-list" id="folder-list"></ul><p class="folder-hint" id="folder-hint">Ordner legst du über die drei Punkte an einem Scan an.</p></section>
+    <div class="greeting"><i class="dog" id="home-dog" aria-hidden="true"></i>
+      <p><b id="greeting"></b><span id="privacy-note"></span><button id="name-hint" type="button" hidden>Wie heißt du?</button></p>
+      <button class="icon-button" id="settings-button" type="button" aria-label="Einstellungen" aria-haspopup="true" aria-expanded="false"><svg class="icon"><use href="#icon-more"/></svg></button></div>
+  </aside>
+  <main class="shelf" id="shelf" aria-label="Scans">
+    <header class="shelf-head" id="shelf-head">
+      <button class="icon-button shelf-back" id="shelf-back" type="button" aria-label="Zur Startseite"><svg class="icon"><use href="#icon-back"/></svg></button>
+      <h2 id="shelf-title"></h2>
+      <label class="search" id="search-box"><span class="visually-hidden">Scans durchsuchen</span><svg class="icon small" aria-hidden="true"><use href="#icon-search"/></svg><input id="archive-search" type="search" placeholder="Suchen" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></label>
+      <button class="text-button accent" id="sort-button" type="button" aria-haspopup="true" aria-expanded="false"></button>
+      <button class="text-button accent" id="pick-button" type="button">Auswählen</button>
+      <button class="text-button accent" id="pick-all" type="button" hidden>Alle</button>
+      <button class="text-button accent" id="pick-done" type="button" hidden>Fertig</button>
+    </header>
+    <ol class="covers" id="archive-grid"></ol>
+    <div class="shelf-none" id="archive-none" role="status" hidden><i class="dog suchen" id="search-dog" aria-hidden="true" hidden></i><i class="dog resting" id="resting-dog" aria-hidden="true" hidden></i><b id="none-title"></b><span id="none-text"></span></div>
+  </main>
+  <footer class="pick-tools" id="pick-tools" hidden>
+    <button class="text-button accent" id="pick-folder" type="button">In Ordner legen</button>
+    <button class="text-button danger" id="pick-remove" type="button">Löschen</button>
+  </footer>
+</div>
+
+<main class="stack-area" id="stack-area" aria-label="Seiten im Scan" hidden>
+  <ol class="grid" id="grid"></ol>
 </main>
 
 <footer class="bottombar" id="bottombar" hidden>
@@ -65,7 +91,7 @@
   <button class="text-button" id="select-first" type="button">An den Anfang</button>
   <button class="text-button" id="select-last" type="button">Ans Ende</button>
   <button class="text-button" id="select-rotate" type="button">Drehen</button>
-  <button class="text-button accent" id="select-delete" type="button">Löschen</button>
+  <button class="text-button danger" id="select-delete" type="button">Löschen</button>
 </footer>
 <section class="progress" id="progress" hidden>
   <span class="visually-hidden" id="progress-label"></span>
@@ -89,12 +115,23 @@
   <button type="button" role="menuitem" data-action="rotate">Drehen</button>
   <button type="button" role="menuitem" data-action="replace">Foto ersetzen</button>
   <button type="button" role="menuitem" data-action="select">Auswählen</button>
-  <button type="button" role="menuitem" data-action="delete">Löschen</button>
+  <button type="button" role="menuitem" data-action="delete" class="danger">Löschen</button>
 </div>
 <div class="popup menu" id="scan-menu" role="menu" hidden>
   <button type="button" role="menuitem" data-action="rename">Umbenennen</button>
   <button type="button" role="menuitem" data-action="folder">Ordner</button>
-  <button type="button" role="menuitem" data-action="remove">Löschen</button>
+  <button type="button" role="menuitem" data-action="select">Auswählen</button>
+  <button type="button" role="menuitem" data-action="remove" class="danger">Löschen</button>
+</div>
+<div class="popup menu" id="sort-menu" role="menu" hidden>
+  <button type="button" role="menuitemradio" data-sort="date">Nach Datum</button>
+  <button type="button" role="menuitemradio" data-sort="name">Nach Name</button>
+</div>
+<div class="popup adjust settings" id="settings-panel" role="group" aria-label="Einstellungen" hidden>
+  <label class="row"><span>Dein Name</span><input id="user-name" type="text" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="done" maxlength="30" placeholder="für die Begrüßung"></label>
+  <label class="row" id="archive-expiry-row"><span>Als PDF gesicherte Scans löschen</span><select class="quiet-select" id="archive-expiry"></select></label>
+  <p class="muted" id="archive-usage"></p>
+  <p class="muted" id="offline-state" role="status" hidden></p>
 </div>
 <div class="popup adjust" id="adjust-panel" role="group" aria-label="Alle Seiten anpassen" hidden>
   <label class="slider"><span class="slider-label">Helligkeit <output id="batch-brightness-value">0</output></span><input id="batch-brightness" type="range" min="-100" max="100" value="0"></label>
@@ -148,7 +185,7 @@
         <button class="text-button" id="editor-detect" type="button">Neu erkennen</button>
         <button class="text-button" id="editor-full" type="button">Ganzes Foto</button>
       </div>
-      <div class="row"><span>Rahmen</span><span class="group">
+      <div class="rows"><div class="row"><span>Rahmen</span><span class="group">
         <button class="text-button" id="editor-narrow" type="button" aria-label="Rahmen enger">Enger</button>
         <button class="text-button" id="editor-widen" type="button" aria-label="Rahmen weiter">Weiter</button></span></div>
       <div class="row"><span>Format</span><div class="modes" id="editor-format" role="radiogroup" aria-label="Seitenformat">
@@ -158,7 +195,7 @@
       <label class="row"><span>Größe</span><select class="quiet-select" id="editor-size"></select></label>
       <div class="row"><span>Seite</span><span class="group">
         <button class="icon-button" id="editor-rotate" type="button" aria-label="Drehen"><svg class="icon"><use href="#icon-rotate"/></svg></button>
-        <button class="icon-button" id="editor-adjust" type="button" aria-label="Diese Seite anpassen" aria-haspopup="true" aria-expanded="false"><svg class="icon"><use href="#icon-adjust"/></svg></button></span></div>
+        <button class="icon-button" id="editor-adjust" type="button" aria-label="Diese Seite anpassen" aria-haspopup="true" aria-expanded="false"><svg class="icon"><use href="#icon-adjust"/></svg></button></span></div></div>
     </div>
   </div>
   <div class="popup adjust" id="editor-panel" role="group" aria-label="Diese Seite anpassen" hidden>
@@ -174,7 +211,7 @@
   <div class="window-side" id="export-side">
     <img class="paper" id="export-cover" alt="">
     <button class="text-button" id="export-check" type="button"></button>
-    <i class="dog feiern" id="export-dog" aria-hidden="true" hidden></i>
+    <i class="dog bringen" id="export-dog" aria-hidden="true" hidden></i>
   </div>
   <form class="window-body" id="export-form" method="dialog">
     <h2 id="export-title">PDF sichern</h2>
