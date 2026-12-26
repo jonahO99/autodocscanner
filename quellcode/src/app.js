@@ -3713,6 +3713,16 @@ const Store = (() => {
       }
     }
 
+    /** Gespeichert wird vorher. Wer nicht tippt, bekommt die neue Version beim nächsten Start. */
+    function offerRestart() {
+      show("Eine neue Version ist da. Sie startet beim nächsten Öffnen.", false);
+      whenIdle().then(() => showToast("Eine neue Version ist da.", "Neu starten", async () => {
+        await whenIdle();
+        if (Store.isAvailable()) await saver.flush();
+        location.reload();
+      }));
+    }
+
     async function start() {
       if (!supported) {
         $("text-offline-area").hidden = true;
@@ -3720,19 +3730,26 @@ const Store = (() => {
       }
       $("text-load-all").addEventListener("click", loadAll);
       const hadController = Boolean(navigator.serviceWorker.controller);
+      let installed = hadController; // beim allerersten Laden ist nichts neu
       try {
         const registration = await navigator.serviceWorker.register("sw.js");
         if (!hadController) show("Wird für den Flugmodus gespeichert …", false);
         await navigator.serviceWorker.ready;
         if (!hadController) show("Bereit für den Flugmodus", true);
+        installed = true;
         refresh();
         registration.addEventListener("updatefound", () => {
           const next = registration.installing;
           next.addEventListener("statechange", () => {
-            if (next.state === "installed" && hadController) {
-              showToast("Eine neue Version ist da. Sie startet beim nächsten Öffnen der App.");
-            }
+            if (next.state === "activated" && installed) offerRestart();
           });
+        });
+        // Die App vom Home-Bildschirm schläft oft tagelang, ohne neu zu laden: beim Aufwachen nachsehen.
+        let lastCheck = Date.now();
+        document.addEventListener("visibilitychange", () => {
+          if (document.hidden || Date.now() - lastCheck < 60000) return;
+          lastCheck = Date.now();
+          registration.update().catch(() => undefined); // ohne Internet einfach beim nächsten Mal
         });
         if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => undefined);
       } catch (error) {

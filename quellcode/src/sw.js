@@ -18,6 +18,9 @@ self.addEventListener("install", (event) => {
     for (const url of FIRST_LANGUAGES) {
       if (!(await languages.match(url))) await languages.add(url);
     }
+    // Sofort übernehmen. Sonst wartet die neue Version, bis die App wirklich beendet wurde,
+    // und auf dem iPad schläft sie meist nur im Hintergrund.
+    await self.skipWaiting();
   })());
 });
 

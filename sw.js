@@ -1,7 +1,7 @@
 /* AutoDocScanner: hält die App für den Flugmodus auf dem Gerät. */
 "use strict";
 
-const APP_CACHE = "autodocscanner-app-59f3587f02";
+const APP_CACHE = "autodocscanner-app-948203a9f3";
 const LANGUAGE_CACHE = "autodocscanner-sprachen-1";
 const APP_FILES = [
   "./", "manifest.webmanifest", "icon-180.png", "icon-512.png",
@@ -18,6 +18,9 @@ self.addEventListener("install", (event) => {
     for (const url of FIRST_LANGUAGES) {
       if (!(await languages.match(url))) await languages.add(url);
     }
+    // Sofort übernehmen. Sonst wartet die neue Version, bis die App wirklich beendet wurde,
+    // und auf dem iPad schläft sie meist nur im Hintergrund.
+    await self.skipWaiting();
   })());
 });
 

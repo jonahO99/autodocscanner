@@ -1,6 +1,6 @@
 # Baut site/ (Webversion) und AutoDocScanner_Testversion.html. Im Ordner dieser Datei aufrufen.
 python3 -I - <<'P'
-import base64,glob,hashlib,os,re
+import base64,datetime,glob,hashlib,os,re,zoneinfo
 r=lambda f:open('src/'+f,encoding='utf8').read()
 b64=lambda f:base64.b64encode(open('src/'+f,'rb').read()).decode()
 RANGES={
@@ -30,7 +30,7 @@ h='''<!DOCTYPE html>
 <style>
 '''+css+'</style>\n</head>\n<body>\n'+r('body.html')+'\n<script>\n'+r('weights.js')+'\n'+r('weights_edge.js')+'\n'+r('core.js')+'\n'+r('font.js')+'\n'+r('app.js')+'</script>\n</body>\n</html>\n'
 mb=round(sum(os.path.getsize(f) for f in glob.glob('site/lang/*.gz'))/1e6)
-h=h.replace('@@LANGMB@@',str(mb));assert '@@' not in h,re.findall('@@.{20}',h)
+t=datetime.datetime.now(zoneinfo.ZoneInfo('Europe/Berlin'));h=h.replace('@@LANGMB@@',str(mb)).replace('@@STAND@@',t.strftime('%d.%m.%Y, %H:%M'));assert '@@' not in h,re.findall('@@.{20}',h)
 open('site/index.html','w',encoding='utf8').write(h);open('AutoDocScanner_Testversion.html','w',encoding='utf8').write(h)
 v=hashlib.sha256(h.encode()+open('site/ocr/worker.js','rb').read()+r('sw.js').encode()).hexdigest()[:10]
 open('site/sw.js','w',encoding='utf8').write(r('sw.js').replace('@@VERSION@@',v))
