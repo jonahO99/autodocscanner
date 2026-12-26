@@ -111,6 +111,18 @@ button:disabled { cursor: default; }
 .doc-name input:focus { border-color: var(--accent); }
 .count { font-variant-numeric: tabular-nums; }
 
+/* Hund als Logo, immer in ganzen Bildschirmpunkten, damit die Pixel scharf bleiben */
+.logo { --pixel: 1.5px; display: block; width: calc(24 * var(--pixel)); height: calc(30 * var(--pixel)); background: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAeCAYAAAA2Lt7lAAACu0lEQVR4nJVWTWgTQRT+NuQgS5OwTUJJKTVEEoJWDxrPRWhBzEFP9iZ6kVB6Ek9tQIR69WrIxXMhBz1EBHMQLV6aBkJCKS25RJpqspuQJgS8uB7qTGdmZ3bTB4F9836+773ZfS8aFNIo5uybzwtaJZ+12fOV7bJWyWftle2ypoplRerUKOZsAPjd/gnLHNLz3mCCdDIGyxwiHAlhGhCHQ6OYsw9qTaqHIyEOhNWnAfHJDnuDCX22zKFSPzw+9SqAB9hcTdkHtSaiho5wJETPVXrU0LG5muLuSAkgOroxF3U3EJ/oMA1zVp+fnXEFcdyBZQ7x+N13vP7QVDJn7Z3+WEWeByBMAOBGzOCcROaiXYznAEhpMiaEeTyxgEAwwFXC2km8rE3++dkZLnk4EsKrR0tUjycW6PPdOymMzkacXUWOViAa2Z5fv73kCBArufQdrBV2tXQyRnteqp7h2dvP9Aec30lvMMFaYVcT40Xxq5hY5hCBYADlbz9cGXpV4lMhk96/f3GfnpFn9l5U8RSg2rqYJ53ByOGwt3+E9eUE1pcT2Ns/cti94jUAeJqJ2ZlrMWzs1GhPK/msHQgGAABXJ2n86vbxJ96loKyvLJ7kUI7aSj5ru01LMZkq3i8zbi1m7Panv9Axh5bZkybYWszYb9pVz4UjBbj3ZI4ulVu4gocvH+CkWkL1qw6A+YLbXuklw66Sz9pkJRI5qZY4n6ihI52MQdzXU1cAXHzRUUPnmEcNnbNfugKRqds+UAnpggOAGOqtrqMSwpbo9VYXUUNXtqk3mGBjp6YpK3BjStoEOBc/y56rQHzvWead/hid/li6D9gqSHLCngIQg6znbpURf8scSt8+QPIWseXJxOvfxuHxKfeV+4kTOyHrrS7V4wA+fqkBON9o7BnrI84nIj6SEP+dWJFNT5WPah/8A6AOuAknIlLRAAAAAElFTkSuQmCC) 0 0 / 100% 100% no-repeat; image-rendering: pixelated; }
+@media (max-resolution: 1.4dppx) { .logo { --pixel: 1px; } }
+@media (min-resolution: 2.5dppx) { .logo { --pixel: 1.33333px; } }
+.home { display: flex; align-items: center; justify-content: center; flex: none; min-width: 44px; height: 48px; margin: 0 -4px 0 -2px; }
+.home:active { opacity: 0.6; }
+.home + .doc-name, .home + .icon-button { margin-right: auto; }
+.topbar > .home + * { margin-left: -6px; }
+.topbar.start { position: absolute; z-index: 2; left: 0; top: 0; }
+.topbar.start .home { cursor: default; }
+.topbar.start > :not(.home) { display: none; }
+
 /* Papier und Eckwinkel */
 .paper { display: block; border-radius: 1px; box-shadow: var(--paper-shadow); }
 .brackets { position: absolute; inset: -9px; pointer-events: none; }
@@ -123,7 +135,7 @@ button:disabled { cursor: default; }
 
 /* Start */
 .stack-area { overflow-y: auto; -webkit-overflow-scrolling: touch; min-height: 0; grid-row: 2; }
-.topbar[hidden] ~ .stack-area { grid-row: 1 / 3; }
+.topbar.start ~ .stack-area { grid-row: 1 / 3; }
 .empty { min-height: 100%; display: grid; grid-template-rows: 1fr auto; justify-items: center; align-items: center; padding: calc(44px + var(--safe-top)) 40px calc(40px + var(--safe-bottom)); gap: 44px; }
 .sheet-of-paper {
   position: relative; width: min(372px, calc(100vw - 96px), calc(100dvh * 0.46)); aspect-ratio: 372 / 526; min-height: 230px;
@@ -132,6 +144,23 @@ button:disabled { cursor: default; }
 }
 .sheet-of-paper .icon-button { width: 60px; height: 60px; }
 .empty-foot { text-wrap: balance; text-align: center; color: var(--muted); min-height: 48px; }
+
+/* Offene Scans auf dem leeren Blatt */
+.scan-list { align-self: stretch; margin: 18px 34px -20px; max-height: 144px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.scan-list button { display: flex; align-items: center; justify-content: space-between; gap: 14px; width: 100%; min-height: 48px; text-align: left; font-weight: 550; }
+.scan-list button:active { opacity: 0.5; }
+.scan-list span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scan-list .muted { flex: none; font-size: 15px; font-weight: 450; }
+
+/* Mini-Hund: läuft beim Öffnen einmal herein, legt sich hin und schläft */
+.den { position: relative; display: block; width: 72px; height: 62px; margin: 0 auto 6px; }
+.den .dog { --zoom: 2; position: absolute; left: 0; bottom: 0; }
+.dog.laufen { --frames: 8; --time: 880ms; background-image: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAASAAAAAkCAYAAAApZeciAAAGRUlEQVR4nO2cT2gjVRzHvxEFiU1rto30H0tJsSx6sLBdVhD0YBZ2twehBy2e9uCxJ1lzWHoR46V48uTNxVMLpXow6qH4D1F3jSGKlGLpoUIazKQ7lGaHhYWOh/imr9P582YyL3md+X1A3ElL5zO/93u/ee/NywAEQRAEQRAEQRAEQRBE3En1WyCpbC7Pm/bPCqUytQchRFzyR5qwagFSyWdzed48aB1C0w3ksmnr8+GRob462T+j9jpBJZ845Y8UWdUCpJIPc+Ed7Mf9clIhPuQj5sI7nOf8eUKWDADksmkMjwxZPztoHTpWSpmo5vPtvR38sdu0jl//4Eu8/8Vf1vH2TqOXOsrFh3y8iVv+RF6AVAuQSj53rs1YjaHpBgDgxbEsAFgNd+XyDO6tLJrvvXnTfGH0WenJrVJ8yMebOOZPpAVItQCp5sOz/6BtOQGdu8VUftI6Lv/4s3QH1eJDPuLEJX+elCW3/6B96rgfAVLRZ/zCgOWSy6bx8TuvnJrDMz599zoA4GpxtSdeqsSHfLyJW/5Eulh159qMyQfopennTi2S8UKMq8VVaQtmMn3Y3DbIgh9/x2A+QOfuceXyjPX5b7//DQBYWqtKXUxMUnup5kP508FxBBQmOAynSthtgFTzYXQz/x+/MGD9m39yAHSGrUE7VtgYyYxPGKck+VD+eEzBul1cizpAqvmEYV8/wng2AwCo7DYwNz2GXDYNTTfwVgTnVymhu3VKik8Q4pg/ka4ByQ7Qefe5W2mkbs3BBIAbc9MAOot1/GJiL1EtPuTjTRzzx/EpWKFUTl16fizwHoe7lUZqXz/Cvn6EG3PTZ/YFhEU1n26YaE7g1eNZPLyfwZ9fPcJ3n/2Lxi+R74YQQmZ8Npfnze2dRqBpSZJ8whK3/PEcAYUZkk00JzA9ksPD+8BuSwPwCFE97VfJp1AqpzaX583N5XlTdN58smnrCMMjQ3j71gLqlXV8/TmAf7pWCoXM9iIfdyh/OngWoFw2jW4C9Ezrabxx+ybqlXV8uCjsdG58gGC7Ybd3Gtb8+KB1iHplPRqJ/1EtPuTjT9Lzx7UAsQrNRh0iQbIHSNONyIKkmg/v5PfdHPtWdXZc+Z4NWbvfTatafMhH3CnJ+eNb6ZgIu2ivALkdB517nzcfviEAnPlSnshxnONDPt4+Sc4fockav/bCKl2Q46hRzce++Bb0OGpUiw/5eJPk/BEqQKoFSDUf4GxDbO80oOmG9Zlbw0V592KoFh/y8Sep+SO8D8j+vg++Suay6TM/5wMmY0u4aj7svE5DUDbPt8/h2Z4JGagWH/LxJ4n5E+h5IgsAq7rsP1b9nCqjTFTxsd+57A1QKJUtJ76hZNy9eFSJD/l4I5o/mm7ELn+ECpBqHUw1H9YQe82269/nk2hprZraa7ZhPD6OWgWAevFR0YedQ4UOz+ePW04USmWr8+eyac9c65ZeFkTfAsR2IfOdx+33WBIZj4+lBshemb18etHhAf/FN/4RJ8/Kwmzk75ARSWiGzPjwUwdNN3w7mOz84R95+11zLzo878P+X9yoCZ0j/ZS8zZmi/SuK+AhfhYzV/zCwRFXFJyiskUQTLSwiu8ZlD+HDnKdf32vqB3zR3Wu2fX67Q3WrLlPpVP8SvSFpuhE6nwOvAfltUGIBldXBVhZmTdWKjyqdhrWNvcPbR1n2zW88UY/InJ6OrCzMmk5OUe6vscO/ON3JR8Y5ReGdRFx6lW9+oyzmKlIX3BAqQNWtulWh/e6sB61DXMyPYvX2dWmNutds+zaCPaEv5kelePFTVLe/79a5WJGOqgPYt9AXN2opt+u2FylZNwz+uosbtZTbeTKDGev1nTI8gJNrDjIKzQxmMJWfxGsvX5LixK5b5O+zPFlaq4b6crYohVI5NZWfFGqP6lYdmm6EfpVH4Ndx+H1fRNMNLH3yk/Rh/dJaNdCX+RY/+kb6lKcX05mg2K9b9kgjCCsLsyYrAvz7Yno5Iilu1FJsROZUkH74ddv6PRnn7+a6Zb4Q3++6mWtxo5ZyW98UQWgExO6i5sAApvKTyAxmHCtjL+5i/B09M5jpq4voubx+HvXI7Dy4eI3MZHh4ufidT9bI2Qm/c9lzX2Z+q+RCEARBEARBEARBEARBEARBEKH4D2pm34uYUo2uAAAAAElFTkSuQmCC); }
+.dog.schlafen { --frames: 12; --time: 3600ms; background-image: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAbAAAAAkCAYAAADozm/LAAAD00lEQVR4nO3bv2sTYRzH8U9El9IqrVZodRAlUlwKWumgg0gdpJNbR0cp4thBXIRO/QOc/AMsiLpEFxERrBR/YEWKtHRQMNVUG7WhOAhxiM/1ktxdE9P2vnd5v6A0T69p3qT35LlcEgkAAAAAAAAAAAAAAAAAAOB/ZOIOAICdMjU+Vq792cStO7E8DlpqkZLZwwIG/CdrE16y12Stx29qfKxMSzB6gDYS9EAdN2tNlnpoCUcP0EYsTjBrTZZ6aAmXtB6ekgEtsHhqw1qTpR5LpzQttUjJ7DGxUwFJZG3CS/aarPUgXdiRAKRS7eJpYeG01pT0ntj/oUCUpE+wdmmR7PU4lk5hOtaa6EHTpsbHyv6vuHskm01S8l5c3kmWWiRbPZZaHGtNSe5hhTPA4tGGpSZLLZKtHkstkq0ei88IrTUlvSf2f2i7szThHUtNSZ9g7dIi2etB+rGDxcjihLfYBAAAAKTGthxdP74xWvci3MhkLrYjeXqi0RONnmj0RKMnWis9Wx79+MZo+cPisnq7O7yfrRTXNZDti+VOaseeoB2i1pv5z5q49zZDDz30bB96trenoeBGd6CTJw7p+7efkqT9B/Z5l91Y2pqVnp7oju/ffgb+ff/4Y6FEDz30tNAVpR0ff+LoidzoQp7MLkqS+ns661bK3u4OfSyUJEk/1tYlSYPHDlZt9//+1ek3Le/Q9AS3uCOZuaUCPfTQk+L5Tk9F4Eb/kc/cUsG7gbmlgs4PZ6tWyncPf2vf0B8vpr+nU/nVkncd/8p65OhhSdLdV7+Uezaj+S8/mnoGSE94j/sb9NBDT/rnOz0Vu8Ki/DErxY2V8snsojcOkl8teZdvPniva7efa6W47sVIUu7ZTPQ9Qk/TPZLooYeeNpnv9FTUrWju6CfsnLOLdGO3onbs2VUVU7vy+oOc4YnNP2NEDz300EMPPUE9kc/A/CvnZmN/TO12f8zL1wt6+XqhoTuHns2NTOYybueghx56tran0dunJ56eugXM7UCS1Nvd4b0bxI3PD2e98fKL+vWvv6ez6vf915ek06eON/VCIT2No4ceetI93+mptjtsg3vnj9x359/Yvejm5Itr6u/uUn61pHxxTYOqbP+wuKyr062/NZOecCOTucz1C8fL9NBDT/rnOz0bAhewkclcZvrK2bJbDd05Tv/ls5fPaOjcXb16uvG2x/lPXyVJQ8f66s6JtoKezbnzzPTQQ0+65zs9G0JXOvc5jDAXL1W+P7pfv20g2yf/dQeyfera2+WNmz2/Sg899NBDDz0AAAAAAAAAAAAAAAAw6C+/diwdMbJVNwAAAABJRU5ErkJggg==); }
+.den .laufen { display: none; }
+.den.arriving .laufen { display: block; animation: dog var(--time) steps(var(--frames), jump-none) infinite, arrive 2640ms linear both; }
+.den.arriving .schlafen { display: none; }
+@keyframes arrive { from { transform: translateX(-150px); opacity: 0; } 15% { opacity: 1; } to { transform: none; } }
 
 /* Stapel */
 .grid { list-style: none; margin: 0; padding: 10px calc(var(--edge) + var(--safe-right)) 34px calc(var(--edge) + var(--safe-left)); display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 30px 40px; align-items: end; }
@@ -313,9 +342,15 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
   :root { --edge: 22px; }
   .topbar { flex-wrap: wrap; gap: 6px 20px; padding-top: calc(18px + var(--safe-top)); padding-bottom: 16px; }
   /* Erste Zeile: Name und Prüfen, zweite Zeile: Hinzufügen, Text, PDF. */
-  #topbar:not([hidden]) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
-  #topbar .group { display: contents; }
-  #topbar .doc-name { grid-area: 1 / 1 / 2 / 4; justify-self: start; max-width: calc(100% - 92px); font-size: 24px; }
+  #topbar:not(.start) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
+  #topbar:not(.start) .group { display: contents; }
+  .empty { padding: calc(100px + var(--safe-top)) 24px calc(18px + var(--safe-bottom)); gap: 30px; }
+  .sheet-of-paper { width: min(300px, calc(100vw - 88px)); aspect-ratio: auto; height: clamp(256px, 48dvh, 420px); }
+  .scan-list { margin: 12px 22px -12px; max-height: 96px; }
+  .button.large { width: 196px; }
+  .empty-foot { font-size: 15px; }
+  #home-button { grid-area: 1 / 1; }
+  #topbar .doc-name { grid-area: 1 / 2 / 2 / 4; justify-self: start; max-width: calc(100% - 76px); margin-left: -10px; font-size: 22px; }
   #check-button { grid-area: 1 / 3; justify-self: end; }
   #add-button { grid-area: 2 / 1; }
   #text-button { grid-area: 2 / 2; justify-self: center; }
@@ -333,6 +368,9 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
   .dog.traurig { --zoom: 4; }
   .language-list { grid-template-columns: 1fr; }
   .text-results section { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .text-done .topbar { flex-wrap: nowrap; gap: 10px; }
+  .text-done .group { gap: 16px; }
+  .text-done .button { padding: 0 16px; }
   .toast { flex-wrap: wrap; justify-content: space-between; gap: 0 20px; width: calc(100vw - 32px); padding: 10px 20px; }
   .editor-bar { padding-top: calc(12px + var(--safe-top)); padding-bottom: 12px; }
   /* Ergebnis neben dem Foto, bei Fotos im Querformat darunter. */
@@ -369,6 +407,8 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
   .progress { height: 52px; }
   .empty { padding: calc(28px + var(--safe-top)) 24px calc(12px + var(--safe-bottom)); gap: 24px; }
   .empty-foot { min-height: 0; }
+  .den { display: none; }
+  .scan-list { max-height: 48px; margin: 4px 24px -10px; }
   .sheet-of-paper { width: 250px; aspect-ratio: auto; height: calc(100dvh - 130px); min-height: 180px; }
   .editor-layout { grid-template-columns: minmax(0, 56fr) 84px minmax(340px, 44fr); grid-template-rows: auto minmax(0, 1fr); column-gap: 16px; }
   .stage { grid-column: 1; grid-row: 1 / 3; }
@@ -395,6 +435,9 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
 @media (max-width: 680px) and (max-height: 640px) {
   #export-cover { display: none; }
   .window-side { padding: 6px 14px; }
+  .empty { padding-top: calc(88px + var(--safe-top)); gap: 24px; padding-bottom: calc(10px + var(--safe-bottom)); }
+  .den { margin-bottom: 2px; height: 56px; }
+  .topbar.start { padding-top: calc(12px + var(--safe-top)); }
 }
 </style>
 </head>
@@ -413,7 +456,8 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
 <h1 class="visually-hidden">AutoDocScanner</h1>
 <p class="visually-hidden" id="summary" role="status"></p>
 
-<header class="topbar" id="topbar" hidden>
+<header class="topbar" id="topbar">
+  <button class="home" id="home-button" type="button" aria-label="Zur Startseite"><i class="logo" aria-hidden="true"></i></button>
   <label class="doc-name" id="doc-name-box"><span class="visually-hidden">Name des Scans</span><input id="doc-name" type="text" autocomplete="off" autocapitalize="sentences" spellcheck="false" enterkeyhint="done" maxlength="80"></label>
   <div class="group">
     <button class="icon-button" id="add-button" type="button" aria-label="Hinzufügen" aria-haspopup="true" aria-expanded="false"><svg class="icon"><use href="#icon-plus"/></svg></button>
@@ -433,8 +477,9 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
       <span class="brackets wide-brackets" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       <button class="button large" id="empty-photos" type="button">Fotos wählen</button>
       <button class="icon-button" id="camera-button" type="button" aria-label="Kamera"><svg class="icon big"><use href="#icon-camera"/></svg></button>
+      <div class="scan-list" id="scan-list" role="group" aria-label="Offene Scans" hidden></div>
     </div>
-    <div class="empty-foot"><p id="privacy-note"></p><p id="offline-state" role="status" hidden></p></div>
+    <div class="empty-foot"><span class="den" id="den" aria-hidden="true"><i class="dog laufen"></i><i class="dog schlafen"></i></span><p id="privacy-note"></p><p id="offline-state" role="status" hidden></p></div>
   </div>
   <ol class="grid" id="grid" hidden></ol>
 </main>
@@ -576,6 +621,7 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
   </div>
   <div class="text-done" id="text-done" hidden>
     <div class="topbar">
+      <button class="home" id="text-home" type="button" aria-label="Zur Startseite"><i class="logo" aria-hidden="true"></i></button>
       <button class="icon-button" id="text-close" type="button" aria-label="Zurück"><svg class="icon"><use href="#icon-back"/></svg></button>
       <div class="group"><button class="text-button" id="text-copy" type="button">Kopieren</button><button class="button" id="text-save" type="button">Text als PDF</button></div>
     </div>
@@ -4899,12 +4945,90 @@ const TextEngine = (() => {
     };
   }
 
+  /* ---------- Startseite und offene Scans ----------
+   * Bearbeitet wird immer genau ein Scan (pages). Andere liegen in "parked"
+   * und lassen sich von der Startseite aus wieder öffnen.
+   * ------------------------------------------------ */
+
+  let atHome = true;
+  let parked = [];
+  const isOpen = (page) => page.status === "waiting" || page.status === "working";
+  const countPages = (count) => (count === 1 ? "1 Seite" : `${count} Seiten`);
+
+  function parkCurrent() {
+    if (pages.length > 0) parked.unshift({ name: nameOfScan(), pages, look: { ...batchLook }, flatten: batchFlatten, spread: spreadMode });
+    pages = [];
+    docName = "";
+    batch.total = 0;
+  }
+
+  /** Neue Fotos von der Startseite beginnen einen neuen Scan, der alte bleibt offen. */
+  function beginScan() {
+    parkCurrent();
+    const taken = new Set(parked.map((scan) => scan.name));
+    for (let i = 2; taken.has(nameOfScan()); i++) docName = `${defaultName()} (${i})`;
+    atHome = false;
+    showName();
+  }
+
+  function goHome() {
+    $("toast").hidden = true; // "Rückgängig" gehört zum Scan, der gerade verlassen wird
+    popups.close();
+    atHome = true;
+    renderStack();
+  }
+
+  function openScan(scan) {
+    if (scan) {
+      parked = parked.filter((other) => other !== scan);
+      parkCurrent();
+      pages = scan.pages;
+      batch.total = pages.filter(isOpen).length;
+      Object.assign(batchLook, scan.look);
+      bindBatchLook(batchLook);
+      batchFlatten = scan.flatten;
+      spreadMode = scan.spread;
+      $("flatten-switch").setAttribute("aria-checked", String(batchFlatten));
+      $("spread-switch").setAttribute("aria-checked", String(spreadMode));
+      setName(scan.name);
+    }
+    atHome = false;
+    renderStack();
+    $("stack-area").scrollTop = 0;
+    pump();
+    if (!pages.some(isOpen) && !problems.report()) reportWarnings();
+  }
+
+  function renderHome() {
+    const scans = [...(pages.length ? [{ current: true, name: nameOfScan(), pages }] : []), ...parked];
+    const list = $("scan-list");
+    list.textContent = "";
+    list.hidden = scans.length === 0;
+    for (const scan of scans) {
+      const button = document.createElement("button");
+      button.type = "button";
+      const name = document.createElement("span");
+      name.textContent = scan.name;
+      const count = document.createElement("span");
+      count.className = "muted";
+      count.textContent = countPages(scan.pages.length);
+      button.append(name, count);
+      button.addEventListener("click", () => openScan(scan.current ? null : scan));
+      list.append(button);
+    }
+    $("empty-photos").textContent = scans.length ? "Neuer Scan" : "Fotos wählen";
+    $("camera-button").setAttribute("aria-label", scans.length ? "Neuer Scan mit der Kamera" : "Kamera");
+  }
+
+  $("home-button").addEventListener("click", () => { if (!atHome) goHome(); });
+
   function addFiles(fileList) {
     const files = Array.from(fileList);
     const images = files.filter((file) => file.type.startsWith("image/") || /\.(jpe?g|png|heic|heif|webp|gif|bmp|tiff?|avif)$/i.test(file.name));
     const skipped = files.length - images.length;
     if (skipped > 0) showToast(skipped === 1 ? "1 Datei ist kein Bild und wurde übersprungen." : `${skipped} Dateien sind keine Bilder und wurden übersprungen.`);
     if (images.length === 0) return;
+    if (atHome) beginScan();
     if (!pages.some((page) => page.status === "waiting" || page.status === "working")) batch.total = 0;
     batch.total += images.length;
     for (const file of images) pages.push(createPage(file, nextPhotoId++));
@@ -4975,7 +5099,7 @@ const TextEngine = (() => {
   /** Eine Sammelmeldung nach dem Einlesen statt einer Meldung je Foto. */
   function reportWarnings() {
     const fresh = pages.filter((page) => page.warnings.length > 0 && !page.warned);
-    if (fresh.length === 0) return;
+    if (atHome || fresh.length === 0) return;
     for (const page of fresh) page.warned = true;
     const count = (text) => fresh.filter((page) => page.warnings.includes(text)).length;
     const cut = count(PART_MISSING), blurry = count(BLURRY);
@@ -4996,11 +5120,13 @@ const TextEngine = (() => {
     const source = await Images.readPixels(page.file, PROOF_SOURCE_SIDE);
     const { detection, proofs } = await Engine.run("scan", { ...source, spread: spreadMode, flatten: flattened, dpi: PROOF_DPI });
     const targets = [page];
-    if (proofs.length > 1 && pages.includes(page)) {
+    // Der Scan kann inzwischen beiseitegelegt sein, die zweite Seite gehört trotzdem dorthin.
+    const list = [pages, ...parked.map((scan) => scan.pages)].find((candidate) => candidate.includes(page));
+    if (proofs.length > 1 && list) {
       // Doppelseite: Die rechte Buchseite wird als eigene Seite dahinter eingefügt.
       const second = createPage(page.file, page.photoId);
       second.status = "working";
-      pages.splice(pages.indexOf(page) + 1, 0, second);
+      list.splice(list.indexOf(page) + 1, 0, second);
       targets.push(second);
     }
     for (let i = 0; i < targets.length; i++) {
@@ -5170,8 +5296,10 @@ const TextEngine = (() => {
 
   function renderStack() {
     const grid = $("grid");
-    $("empty").hidden = pages.length > 0;
-    grid.hidden = pages.length === 0;
+    if (pages.length === 0) atHome = true;
+    $("empty").hidden = !atHome;
+    grid.hidden = atHome;
+    if (atHome) renderHome();
     pages.forEach((page, index) => {
       const item = tiles.get(page.id) || createTile(page);
       if (grid.children[index] !== item) grid.insertBefore(item, grid.children[index] || null);
@@ -5196,8 +5324,9 @@ const TextEngine = (() => {
     $("export-button").disabled = usable === 0 || open > 0;
     $("text-button").disabled = usable === 0 || open > 0;
     $("unify-area").hidden = !pages.some((page) => page.look);
-    $("topbar").hidden = pages.length === 0;
-    $("bottombar").hidden = pages.length === 0 || open > 0;
+    $("topbar").classList.toggle("start", atHome);
+    $("home-button").setAttribute("aria-label", atHome ? "Startseite" : "Zur Startseite");
+    $("bottombar").hidden = atHome || open > 0;
     $("export-button").hidden = open > 0;
     $("text-button").hidden = open > 0;
     // Bei einer einzelnen Seite genügt der Hinweis an der Seite selbst.
@@ -5205,7 +5334,7 @@ const TextEngine = (() => {
     $("check-button").textContent = `${review} prüfen`;
     $("progress-count").hidden = open === 0;
 
-    $("progress").hidden = open === 0;
+    $("progress").hidden = atHome || open === 0;
     if (open > 0) {
       const total = Math.max(batch.total, open);
       const finished = total - open;
@@ -5255,6 +5384,7 @@ const TextEngine = (() => {
         batch.total++;
       }
       pages.splice(Math.min(index, pages.length), 0, page);
+      atHome = false;
       renderStack();
       pump();
     });
@@ -5282,7 +5412,7 @@ const TextEngine = (() => {
     /** Meldet neue Fehler einmal, wenn alle Fotos durch sind. */
     function report() {
       const fresh = pages.filter((page) => page.status === "error" && !page.reported);
-      if (fresh.length === 0 || document.querySelector("dialog[open]")) return false;
+      if (atHome || fresh.length === 0 || document.querySelector("dialog[open]")) return false;
       for (const page of fresh) page.reported = true;
       show(fresh);
       return true;
@@ -6368,6 +6498,10 @@ const TextEngine = (() => {
     $("text-cancel").addEventListener("click", () => dialog.close());
     $("text-abort").addEventListener("click", () => { abort(); dialog.close(); });
     $("text-close").addEventListener("click", () => dialog.close());
+    $("text-home").addEventListener("click", () => {
+      dialog.close();
+      goHome();
+    });
     $("text-save").addEventListener("click", save);
     $("text-copy").addEventListener("click", copy);
     dialog.addEventListener("cancel", abort);
@@ -6466,6 +6600,15 @@ const TextEngine = (() => {
   const isPad = /iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
   $("privacy-note").textContent = `Deine Bilder verlassen dieses ${/iPhone/.test(navigator.userAgent) ? "iPhone" : isPad ? "iPad" : "Gerät"} nicht.`;
   showName();
+  renderStack();
+
+  // Der Mini-Hund läuft nur beim Öffnen der App herein, danach schläft er.
+  if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    $("den").classList.add("arriving");
+    $("den").addEventListener("animationend", (event) => {
+      if (event.animationName === "arrive") $("den").classList.remove("arriving");
+    });
+  }
   for (const id of ["photos-input", "camera-input"]) {
     $(id).addEventListener("change", (event) => {
       addFiles(event.target.files);
@@ -6494,7 +6637,7 @@ const TextEngine = (() => {
 
   // Schutz vor versehentlichem Verlust des Stapels.
   window.addEventListener("beforeunload", (event) => {
-    if (pages.length > 0) {
+    if (pages.length > 0 || parked.length > 0) {
       event.preventDefault();
       event.returnValue = "";
     }
