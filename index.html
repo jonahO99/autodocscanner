@@ -5990,7 +5990,7 @@ const TextEngine = (() => {
       }
       showStep("done");
       if (!dialog.open) dialog.showModal();
-      $("export-download").click();
+      if (!IN_PREVIEW) $("export-download").click();
     }
 
     function hint(text) {
@@ -6328,7 +6328,7 @@ const TextEngine = (() => {
 
   (() => {
     const LANGUAGE_CACHE = "autodocscanner-sprachen-1";
-    const supported = "serviceWorker" in navigator && window.isSecureContext && /^https?:$/.test(location.protocol);
+    const supported = !IN_PREVIEW && "serviceWorker" in navigator && window.isSecureContext && /^https?:$/.test(location.protocol);
 
     function show(text, ready) {
       $("offline-state").hidden = false;
