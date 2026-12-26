@@ -1,0 +1,252 @@
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 4.5v15M4.5 12h15"/></symbol>
+  <symbol id="icon-camera" viewBox="0 0 24 24"><path d="M4.500 7.500h3l1.500-2.300h6l1.500 2.300h3a1.500 1.500 0 0 1 1.500 1.500v8.500a1.500 1.500 0 0 1-1.500 1.500h-15a1.500 1.500 0 0 1-1.500-1.500V9a1.500 1.500 0 0 1 1.500-1.500z"/><circle cx="12" cy="13" r="3.500"/></symbol>
+  <symbol id="icon-close" viewBox="0 0 24 24"><path d="M5.500 5.500l13 13M18.500 5.500l-13 13"/></symbol>
+  <symbol id="icon-back" viewBox="0 0 24 24"><path d="M14.500 5L7.500 12l7 7"/></symbol>
+  <symbol id="icon-forward" viewBox="0 0 24 24"><path d="M9.500 5l7 7-7 7"/></symbol>
+  <symbol id="icon-rotate" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.200-5.100"/><path d="M19.400 3.400v4.200h-4.200"/></symbol>
+  <symbol id="icon-adjust" viewBox="0 0 24 24"><path d="M3.500 7.500h9.200M17.800 7.500h2.700M3.500 16.500h2.700M11.300 16.500h9.200"/><circle cx="15.200" cy="7.500" r="2.500"/><circle cx="8.800" cy="16.500" r="2.500"/></symbol>
+  <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.500" cy="10.500" r="6"/><path d="M15 15l5 5"/></symbol>
+  <symbol id="icon-check" viewBox="0 0 24 24"><path d="M5 12.500l4.700 4.700L19.500 7"/></symbol>
+</svg>
+
+<h1 class="visually-hidden">AutoDocScanner</h1>
+<p class="visually-hidden" id="summary" role="status"></p>
+
+<header class="topbar" id="topbar">
+  <button class="home" id="home-button" type="button" aria-label="Zur Startseite"><i class="logo" aria-hidden="true"></i></button>
+  <span class="app-name">AutoDocScanner</span>
+  <span class="archive-name">Ablage</span>
+  <button class="text-button" id="archive-button" type="button" hidden>Ablage</button>
+  <label class="search"><span class="visually-hidden">Ablage durchsuchen</span><svg class="icon small" aria-hidden="true"><use href="#icon-search"/></svg><input id="archive-search" type="search" placeholder="Name oder Text" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></label>
+  <label class="doc-name" id="doc-name-box"><span class="visually-hidden">Name des Scans</span><input id="doc-name" type="text" autocomplete="off" autocapitalize="sentences" spellcheck="false" enterkeyhint="done" maxlength="80"></label>
+  <span class="select-name" id="select-count" role="status"></span>
+  <div class="group select-group"><button class="text-button" id="select-all" type="button">Alle</button><button class="button" id="select-done" type="button">Fertig</button></div>
+  <div class="group">
+    <button class="icon-button" id="add-button" type="button" aria-label="Hinzufügen" aria-haspopup="true" aria-expanded="false"><svg class="icon"><use href="#icon-plus"/></svg></button>
+    <button class="text-button accent" id="check-button" type="button" hidden></button>
+    <button class="text-button" id="text-button" type="button" disabled>Text erkennen</button>
+    <button class="button" id="export-button" type="button" disabled>PDF sichern</button>
+    <span class="muted count" id="progress-count" hidden></span>
+  </div>
+</header>
+<input id="photos-input" type="file" multiple accept="image/*" hidden>
+<input id="camera-input" type="file" accept="image/*" capture="environment" hidden>
+<input id="swap-input" type="file" accept="image/*" hidden>
+<input id="replace-input" type="file" multiple accept="image/*" hidden>
+
+<main class="stack-area" id="stack-area" aria-label="Seiten im Scan">
+  <div class="empty" id="empty">
+    <div class="sheet-of-paper">
+      <span class="brackets wide-brackets" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <button class="button large" id="empty-photos" type="button">Fotos wählen</button>
+      <button class="icon-button" id="camera-button" type="button" aria-label="Kamera"><svg class="icon big"><use href="#icon-camera"/></svg></button>
+      <div class="scan-list" id="scan-list" role="group" aria-label="Offene Scans" hidden></div>
+    </div>
+    <div class="empty-foot"><span class="den" id="den" aria-hidden="true"><i class="dog laufen"></i><i class="dog schlafen"></i></span><p id="privacy-note"></p><p id="offline-state" role="status" hidden></p></div>
+  </div>
+  <ol class="grid" id="grid" hidden></ol>
+  <section class="archive" id="archive" aria-label="Ablage" hidden>
+    <div class="modes" id="folder-tabs" role="radiogroup" aria-label="Ordner" hidden></div>
+    <ol class="grid" id="archive-grid"></ol>
+    <p class="muted archive-none" id="archive-none" role="status" hidden></p>
+    <div class="archive-foot"><p id="archive-usage"></p>
+      <label id="archive-expiry-row">Gesicherte Scans löschen <select id="archive-expiry"></select></label></div>
+    <i class="peek" aria-hidden="true"></i>
+  </section>
+</main>
+
+<footer class="bottombar" id="bottombar" hidden>
+  <div class="modes" id="batch-modes" role="radiogroup" aria-label="Farbe aller Seiten"></div>
+  <button class="text-button" id="select-button" type="button">Auswählen</button>
+  <button class="icon-button" id="adjust-button" type="button" aria-label="Anpassen" aria-haspopup="true" aria-expanded="false"><svg class="icon"><use href="#icon-adjust"/></svg></button>
+</footer>
+<footer class="bottombar select-tools" id="select-tools" hidden>
+  <button class="text-button" id="select-first" type="button">An den Anfang</button>
+  <button class="text-button" id="select-last" type="button">Ans Ende</button>
+  <button class="text-button" id="select-rotate" type="button">Drehen</button>
+  <button class="text-button accent" id="select-delete" type="button">Löschen</button>
+</footer>
+<section class="progress" id="progress" hidden>
+  <span class="visually-hidden" id="progress-label"></span>
+  <div class="track" id="progress-track" role="progressbar" aria-label="Seiten werden erkannt" aria-valuemin="0" aria-valuemax="100"><div id="progress-bar"></div></div>
+</section>
+
+<div class="popup menu" id="add-menu" role="menu" hidden>
+  <button type="button" role="menuitem" data-camera="series">Serie aufnehmen</button>
+  <button type="button" role="menuitem" data-camera="single">Einzelnes Foto</button>
+  <button type="button" role="menuitem" id="photos-button">Fotos wählen</button>
+</div>
+<div class="popup menu" id="camera-menu" role="menu" hidden>
+  <button type="button" role="menuitem" data-camera="series">Serie aufnehmen</button>
+  <button type="button" role="menuitem" data-camera="single">Einzelnes Foto</button>
+</div>
+<div class="popup menu" id="page-menu" role="menu" hidden>
+  <button type="button" role="menuitem" data-action="suggestion" class="accent"></button>
+  <button type="button" role="menuitem" data-action="sheets" class="accent" hidden></button>
+  <button type="button" role="menuitem" data-action="left">Nach vorn</button>
+  <button type="button" role="menuitem" data-action="right">Nach hinten</button>
+  <button type="button" role="menuitem" data-action="rotate">Drehen</button>
+  <button type="button" role="menuitem" data-action="replace">Foto ersetzen</button>
+  <button type="button" role="menuitem" data-action="select">Auswählen</button>
+  <button type="button" role="menuitem" data-action="delete">Löschen</button>
+</div>
+<div class="popup menu" id="scan-menu" role="menu" hidden>
+  <button type="button" role="menuitem" data-action="rename">Umbenennen</button>
+  <button type="button" role="menuitem" data-action="folder">Ordner</button>
+  <button type="button" role="menuitem" data-action="remove">Löschen</button>
+</div>
+<div class="popup adjust" id="adjust-panel" role="group" aria-label="Alle Seiten anpassen" hidden>
+  <label class="slider"><span class="slider-label">Helligkeit <output id="batch-brightness-value">0</output></span><input id="batch-brightness" type="range" min="-100" max="100" value="0"></label>
+  <label class="slider"><span class="slider-label">Kontrast <output id="batch-contrast-value">0</output></span><input id="batch-contrast" type="range" min="-100" max="100" value="0"></label>
+  <button class="switch" id="spread-switch" type="button" role="switch" aria-checked="false"><span>Doppelseite</span><span class="knob" aria-hidden="true"></span></button>
+  <button class="switch" id="flatten-switch" type="button" role="switch" aria-checked="true"><span>Glattziehen</span><span class="knob" aria-hidden="true"></span></button>
+  <button class="switch" id="batch-soften" type="button" role="switch" aria-checked="true"><span>Schatten abschwächen</span><span class="knob" aria-hidden="true"></span></button>
+  <div id="unify-area" hidden><button class="text-button" id="unify-button" type="button">Auf alle Seiten anwenden</button></div>
+</div>
+
+<div class="drag-marker" id="drag-marker" hidden></div>
+<div class="drag-ghost" id="drag-ghost" hidden><img class="paper" alt=""><span></span></div>
+<div class="drop-veil" id="drop-veil" hidden><div class="sheet-of-paper"><span class="brackets wide-brackets" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Hier ablegen</div></div>
+
+<dialog class="camera" id="camera" aria-label="Serie aufnehmen">
+  <div class="finder" id="camera-finder"><video id="camera-video" playsinline muted autoplay></video><div class="blink" id="camera-blink"></div>
+    <div class="camera-note" id="camera-note" role="status" hidden><p id="camera-note-text"></p><button class="button" id="camera-single" type="button">Einzelnes Foto</button></div></div>
+  <div class="camera-bar">
+    <div class="camera-last"><img class="paper" id="camera-shot" alt="" hidden><span class="count" id="camera-count" role="status"></span>
+      <button class="text-button" id="camera-discard" type="button" hidden>Verwerfen</button></div>
+    <button class="shutter" id="camera-shutter" type="button" aria-label="Aufnehmen" disabled></button>
+    <div class="camera-end"><button class="text-button" id="camera-light" type="button" aria-pressed="false" hidden>Licht</button>
+      <button class="text-button" id="camera-done" type="button">Fertig</button></div>
+  </div>
+</dialog>
+
+<dialog class="editor" id="editor" aria-labelledby="editor-title">
+  <div class="editor-layout">
+    <div class="stage" id="stage">
+      <canvas class="photo" id="stage-photo"></canvas>
+      <svg class="overlay" aria-hidden="true"><path class="outside" id="overlay-outside"/><path class="suggestion" id="overlay-suggestion"/><path class="edge" id="overlay-edge"/></svg>
+      <button class="handle" type="button" data-corner="0" aria-label="Ecke oben links, mit Pfeiltasten verschiebbar"></button>
+      <button class="handle" type="button" data-corner="1" aria-label="Ecke oben rechts, mit Pfeiltasten verschiebbar"></button>
+      <button class="handle" type="button" data-corner="2" aria-label="Ecke unten rechts, mit Pfeiltasten verschiebbar"></button>
+      <button class="handle" type="button" data-corner="3" aria-label="Ecke unten links, mit Pfeiltasten verschiebbar"></button>
+      <canvas class="loupe" id="loupe" width="304" height="304" hidden></canvas>
+      <div class="stage-loading" id="stage-loading" role="status">Foto wird geöffnet</div>
+    </div>
+    <div class="editor-bar">
+      <button class="icon-button" id="editor-cancel" type="button" aria-label="Abbrechen"><svg class="icon"><use href="#icon-close"/></svg></button>
+      <div class="pager"><h2 id="editor-title"></h2><button class="icon-button" id="editor-forward" type="button" aria-label="Übernehmen und zur nächsten Seite"><svg class="icon small"><use href="#icon-forward"/></svg></button></div>
+      <button class="button" id="editor-next" type="button">Übernehmen</button>
+      <button class="button" id="editor-apply" type="button">Übernehmen</button>
+    </div>
+    <div class="editor-preview"><canvas class="paper" id="editor-preview" role="img" aria-label="Vorschau der fertigen Seite"></canvas></div>
+    <div class="editor-side">
+      <div class="remark-row"><p class="remark" id="editor-remark" role="status" hidden></p>
+        <button class="text-button accent" id="editor-remedy" type="button" hidden></button></div>
+      <div class="editor-tools">
+        <button class="text-button accent" id="editor-suggestion" type="button" hidden>Vorschlag</button>
+        <button class="text-button" id="editor-detect" type="button">Neu erkennen</button>
+        <button class="text-button" id="editor-full" type="button">Ganzes Foto</button>
+      </div>
+      <div class="row"><span>Rahmen</span><span class="group">
+        <button class="text-button" id="editor-narrow" type="button" aria-label="Rahmen enger">Enger</button>
+        <button class="text-button" id="editor-widen" type="button" aria-label="Rahmen weiter">Weiter</button></span></div>
+      <div class="row"><span>Format</span><div class="modes" id="editor-format" role="radiogroup" aria-label="Seitenformat">
+        <button type="button" role="radio" data-value="auto"><span>Auto</span></button>
+        <button type="button" role="radio" data-value="portrait"><span>A4 hoch</span></button>
+        <button type="button" role="radio" data-value="landscape"><span>A4 quer</span></button></div></div>
+      <label class="row"><span>Größe</span><select class="quiet-select" id="editor-size"></select></label>
+      <div class="row"><span>Seite</span><span class="group">
+        <button class="icon-button" id="editor-rotate" type="button" aria-label="Drehen"><svg class="icon"><use href="#icon-rotate"/></svg></button>
+        <button class="icon-button" id="editor-adjust" type="button" aria-label="Diese Seite anpassen" aria-haspopup="true" aria-expanded="false"><svg class="icon"><use href="#icon-adjust"/></svg></button></span></div>
+    </div>
+  </div>
+  <div class="popup adjust" id="editor-panel" role="group" aria-label="Diese Seite anpassen" hidden>
+    <div class="modes" id="editor-modes" role="radiogroup" aria-label="Farbe dieser Seite"></div>
+    <label class="slider"><span class="slider-label">Helligkeit <output id="editor-brightness-value">0</output></span><input id="editor-brightness" type="range" min="-100" max="100" value="0"></label>
+    <label class="slider"><span class="slider-label">Kontrast <output id="editor-contrast-value">0</output></span><input id="editor-contrast" type="range" min="-100" max="100" value="0"></label>
+    <button class="switch" id="editor-flatten" type="button" role="switch" aria-checked="true"><span>Glattziehen</span><span class="switch-state" id="editor-flatten-state"></span><span class="knob" aria-hidden="true"></span></button>
+    <button class="switch" id="editor-soften" type="button" role="switch" aria-checked="true"><span>Schatten abschwächen</span><span class="knob" aria-hidden="true"></span></button>
+  </div>
+</dialog>
+
+<dialog class="window" id="export-dialog" aria-labelledby="export-title">
+  <div class="window-side" id="export-side">
+    <img class="paper" id="export-cover" alt="">
+    <button class="text-button" id="export-check" type="button"></button>
+    <i class="dog feiern" id="export-dog" aria-hidden="true" hidden></i>
+  </div>
+  <form class="window-body" id="export-form" method="dialog">
+    <h2 id="export-title">PDF sichern</h2>
+    <label class="field"><span class="visually-hidden">Dateiname</span><input id="export-name" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" maxlength="120"><span class="muted">.pdf</span></label>
+    <div class="choices" id="export-quality" role="radiogroup" aria-label="Qualität">
+      <button class="choice" type="button" role="radio" data-value="high"><span>Hoch</span><small>Druck und Archiv</small><svg class="icon"><use href="#icon-check"/></svg></button>
+      <button class="choice" type="button" role="radio" data-value="medium"><span>Ausgewogen</span><small>deutlich kleiner</small><svg class="icon"><use href="#icon-check"/></svg></button>
+      <button class="choice" type="button" role="radio" data-value="small"><span>Kompakt</span><small>für E-Mail</small><svg class="icon"><use href="#icon-check"/></svg></button>
+    </div>
+    <button class="switch" id="export-sized" type="button" role="switch" aria-checked="false"><span>Originalgröße</span><span class="knob" aria-hidden="true"></span></button>
+    <p class="muted sizes" id="export-sizes" role="status" hidden></p>
+    <p class="remark" id="export-warning" role="status" hidden></p>
+    <div class="window-actions"><button class="text-button" id="export-cancel" type="button">Abbrechen</button><button class="button" id="export-start" type="button">Sichern</button></div>
+  </form>
+  <div class="window-body" id="export-running" hidden>
+    <h2>PDF wird erstellt</h2>
+    <p class="muted" id="export-label" role="status"></p>
+    <div class="track" id="export-track" role="progressbar" aria-label="PDF-Erstellung" aria-valuemin="0" aria-valuemax="100"><div id="export-bar"></div></div>
+    <div class="window-actions"><button class="text-button" id="export-abort" type="button">Abbrechen</button></div>
+  </div>
+  <div class="window-body" id="export-done" hidden>
+    <div class="window-head"><h2>PDF ist fertig</h2><button class="icon-button" id="export-close" type="button" aria-label="Schließen"><svg class="icon"><use href="#icon-close"/></svg></button></div>
+    <p class="muted" id="export-result"></p>
+    <p class="muted" id="export-hint" role="status" hidden></p>
+    <div class="page-view" id="export-pages" tabindex="0" aria-label="Fertige Seiten" hidden></div>
+    <div class="window-actions" id="export-ways"><a class="text-button" id="export-open" target="_blank" rel="noopener">Ansehen</a><a class="text-button" id="export-download">Herunterladen</a><button class="button" id="export-share" type="button">Teilen</button></div>
+  </div>
+</dialog>
+
+<dialog class="window" id="error-dialog" aria-labelledby="error-title">
+  <div class="window-side"><i class="dog traurig" aria-hidden="true"></i></div>
+  <div class="window-body">
+    <h2 id="error-title"></h2>
+    <p id="error-text"></p>
+    <div class="window-actions"><button class="text-button" id="error-skip" type="button">Weglassen</button><button class="button" id="error-replace" type="button"></button></div>
+  </div>
+</dialog>
+
+<dialog class="window small" id="ask-dialog" aria-labelledby="ask-title">
+  <form class="window-body" id="ask-form" method="dialog">
+    <h2 id="ask-title"></h2>
+    <div class="choices" id="ask-folders" role="radiogroup" aria-labelledby="ask-title" hidden></div>
+    <label class="field"><span class="visually-hidden" id="ask-label"></span><input id="ask-input" type="text" autocomplete="off" autocapitalize="sentences" spellcheck="false" enterkeyhint="done" maxlength="80"></label>
+    <div class="window-actions"><button class="text-button" id="ask-cancel" type="button">Abbrechen</button><button class="button" id="ask-save" type="button">Fertig</button></div>
+  </form>
+</dialog>
+
+<dialog class="window languages" id="text-dialog" aria-labelledby="text-title">
+  <form class="window-body" id="text-form" method="dialog">
+    <h2 id="text-title">Text erkennen</h2>
+    <p class="muted" id="language-label">Nur gedruckter Text. Höchstens drei Sprachen.</p>
+    <div class="language-list" id="text-languages" role="group" aria-labelledby="language-label"></div>
+    <div class="offline-area" id="text-offline-area"><p class="muted" id="text-offline" role="status"></p><button class="text-button" id="text-load-all" type="button">Alle laden (@@LANGMB@@ MB)</button></div>
+    <p class="remark" id="text-warning" role="status" hidden></p>
+    <div class="window-actions"><button class="text-button" id="text-cancel" type="button">Abbrechen</button><button class="button" id="text-start" type="button">Starten</button></div>
+  </form>
+  <div class="reading" id="text-running" hidden>
+    <i class="dog laptop" aria-hidden="true"></i>
+    <h2>Text wird gelesen</h2>
+    <p class="muted" id="text-label" role="status"></p>
+    <div class="track" id="text-track" role="progressbar" aria-label="Texterkennung" aria-valuemin="0" aria-valuemax="100"><div id="text-bar"></div></div>
+    <button class="text-button" id="text-abort" type="button">Abbrechen</button>
+  </div>
+  <div class="text-done" id="text-done" hidden>
+    <div class="topbar">
+      <button class="home" id="text-home" type="button" aria-label="Zur Startseite"><i class="logo" aria-hidden="true"></i></button>
+      <button class="icon-button" id="text-close" type="button" aria-label="Zurück"><svg class="icon"><use href="#icon-back"/></svg></button>
+      <div class="group"><button class="text-button" id="text-copy" type="button">Kopieren</button><button class="button" id="text-save" type="button">Text als PDF</button></div>
+    </div>
+    <div class="text-results" id="text-results" tabindex="0"></div>
+    <p class="muted text-page" id="text-page"></p>
+  </div>
+</dialog>
+
+<div class="toast" id="toast" role="status" hidden><span id="toast-text"></span><button id="toast-action" type="button" hidden></button></div>

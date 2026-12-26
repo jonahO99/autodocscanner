@@ -1,0 +1,3756 @@
+/* =====================================================================
+ * TEIL 2: PDF-ERZEUGUNG
+ * Schreibt PDF 1.4 von Hand: Katalog, Seitenbaum, je Seite ein Bild.
+ * ===================================================================== */
+const PdfWriter = (() => {
+  "use strict";
+
+  const A4_SHORT = 595.276;
+  const A4_LONG = 841.89;
+
+  /** Text als UTF-16-Hexfolge, damit Umlaute im Titel stimmen. */
+  function encodeText(text) {
+    let hex = "FEFF";
+    for (let i = 0; i < text.length; i++) hex += text.charCodeAt(i).toString(16).padStart(4, "0");
+    return "<" + hex.toUpperCase() + ">";
+  }
+
+  function formatDate(date) {
+    const two = (n) => String(n).padStart(2, "0");
+    const offset = -date.getTimezoneOffset();
+    const sign = offset >= 0 ? "+" : "-";
+    const hours = two(Math.floor(Math.abs(offset) / 60));
+    const minutes = two(Math.abs(offset) % 60);
+    return `(D:${date.getFullYear()}${two(date.getMonth() + 1)}${two(date.getDate())}` +
+      `${two(date.getHours())}${two(date.getMinutes())}${two(date.getSeconds())}${sign}${hours}'${minutes}')`;
+  }
+
+  function adler32(bytes) {
+    let a = 1, b = 0;
+    for (let i = 0; i < bytes.length;) {
+      const end = Math.min(i + 3800, bytes.length);
+      for (; i < end; i++) { a += bytes[i]; b += a; }
+      a %= 65521;
+      b %= 65521;
+    }
+    return ((b << 16) | a) >>> 0;
+  }
+
+  /** Gültiger zlib-Datenstrom ohne Kompression, Ersatz für alte Browser. */
+  function storeUncompressed(bytes) {
+    const blockSize = 65535;
+    const blocks = Math.max(1, Math.ceil(bytes.length / blockSize));
+    const out = new Uint8Array(2 + blocks * 5 + bytes.length + 4);
+    let o = 0;
+    out[o++] = 0x78;
+    out[o++] = 0x01;
+    for (let k = 0; k < blocks; k++) {
+      const part = bytes.subarray(k * blockSize, Math.min(bytes.length, (k + 1) * blockSize));
+      out[o++] = k === blocks - 1 ? 1 : 0;
+      out[o++] = part.length & 255;
+      out[o++] = part.length >> 8;
+      out[o++] = ~part.length & 255;
+      out[o++] = (~part.length >> 8) & 255;
+      out.set(part, o);
+      o += part.length;
+    }
+    const checksum = adler32(bytes);
+    out[o++] = checksum >>> 24;
+    out[o++] = (checksum >>> 16) & 255;
+    out[o++] = (checksum >>> 8) & 255;
+    out[o++] = checksum & 255;
+    return out;
+  }
+
+  async function deflate(bytes) {
+    if (typeof CompressionStream === "function") {
+      try {
+        const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate"));
+        return new Uint8Array(await new Response(stream).arrayBuffer());
+      } catch (error) {
+        console.warn("Kompression nicht verfügbar, speichere unkomprimiert.", error);
+      }
+    }
+    return storeUncompressed(bytes);
+  }
+
+  /** Sammelt nummerierte PDF-Objekte und schreibt am Ende die Querverweistabelle. */
+  function createDocument(title) {
+    const parts = [];
+    const offsets = [];
+    let position = 0;
+    const write = (part) => {
+      // Zeichenketten sind reines ASCII, daher entspricht die Länge der Bytezahl.
+      parts.push(part);
+      position += typeof part === "string" ? part.length : part.size;
+    };
+    write("%PDF-1.4\n");
+    write(new Blob([new Uint8Array([0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a])]));
+    return {
+      object(id, body) {
+        offsets[id] = position;
+        write(`${id} 0 obj\n${body}\nendobj\n`);
+      },
+      stream(id, dictionary, data) {
+        offsets[id] = position;
+        write(`${id} 0 obj\n<< ${dictionary} /Length ${data.size} >>\nstream\n`);
+        write(data);
+        write("\nendstream\nendobj\n");
+      },
+      /** Objekte 1 bis 3 sind immer Katalog, Seitenbaum und Dokumentinfo. */
+      finish(pageIds) {
+        this.object(1, "<< /Type /Catalog /Pages 2 0 R /Lang (de) /ViewerPreferences << /DisplayDocTitle true >> >>");
+        this.object(2, `<< /Type /Pages /Count ${pageIds.length} /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] >>`);
+        this.object(3, `<< /Title ${encodeText(title)} /Creator (AutoDocScanner) /Producer (AutoDocScanner) /CreationDate ${formatDate(new Date())} >>`);
+        const total = offsets.length;
+        const start = position;
+        write(`xref\n0 ${total}\n0000000000 65535 f \n`);
+        for (let id = 1; id < total; id++) write(`${String(offsets[id]).padStart(10, "0")} 00000 n \n`);
+        write(`trailer\n<< /Size ${total} /Root 1 0 R /Info 3 0 R >>\nstartxref\n${start}\n%%EOF\n`);
+        return new Blob(parts, { type: "application/pdf" });
+      }
+    };
+  }
+
+  /** Die Seite füllt das A4-Blatt. */
+  function placeFull(page) {
+    const pageWidth = page.landscape ? A4_LONG : A4_SHORT;
+    const pageHeight = page.landscape ? A4_SHORT : A4_LONG;
+    if (page.isA4) return { pageWidth, pageHeight, width: pageWidth, height: pageHeight };
+    const scale = Math.min(pageWidth / page.width, pageHeight / page.height);
+    return { pageWidth, pageHeight, width: page.width * scale, height: page.height * scale };
+  }
+
+  /** Die Seite liegt in wirklicher Größe auf einem A4-Blatt. Ist sie größer, wächst das Blatt mit. */
+  function placeReal(real) {
+    const width = (real.width / 25.4) * 72, height = (real.height / 25.4) * 72;
+    const fits = (across, down) => width <= across + 1 && height <= down + 1;
+    const lying = !fits(A4_SHORT, A4_LONG) && fits(A4_LONG, A4_SHORT);
+    return {
+      width, height,
+      pageWidth: Number(Math.max(lying ? A4_LONG : A4_SHORT, width).toFixed(2)),
+      pageHeight: Number(Math.max(lying ? A4_SHORT : A4_LONG, height).toFixed(2))
+    };
+  }
+
+  /**
+   * Scan-PDF. pages: Liste aus { kind: "jpeg" | "bits", data: Blob, width, height, landscape, isA4, real }
+   * real: wirkliche Größe { width, height } in Millimetern oder null für ganzseitig.
+   */
+  function build(pages, title) {
+    const file = createDocument(title);
+    const pageIds = pages.map((page, index) => {
+      const pageId = 4 + index * 3;
+      const contentId = pageId + 1;
+      const imageId = pageId + 2;
+      const { pageWidth, pageHeight, width, height } = page.real ? placeReal(page.real) : placeFull(page);
+      const x = (pageWidth - width) / 2;
+      const y = (pageHeight - height) / 2;
+      const encoding = page.kind === "bits"
+        ? "/ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode"
+        : "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode";
+      file.object(pageId, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] ` +
+        `/Resources << /XObject << /Im0 ${imageId} 0 R >> >> /Contents ${contentId} 0 R >>`);
+      file.stream(contentId, "", new Blob([
+        `q\n${width.toFixed(3)} 0 0 ${height.toFixed(3)} ${x.toFixed(3)} ${y.toFixed(3)} cm\n/Im0 Do\nQ`]));
+      file.stream(imageId, `/Type /XObject /Subtype /Image /Width ${page.width} /Height ${page.height} ${encoding}`, page.data);
+      return pageId;
+    });
+    return file.finish(pageIds);
+  }
+
+  /* ---------- Text-PDF ---------- */
+
+  const HEX = (n) => n.toString(16).toUpperCase().padStart(4, "0");
+  let glyphs = null;
+
+  function glyphMap() {
+    if (glyphs) return glyphs;
+    glyphs = new Map();
+    let code = 0;
+    for (let i = 0; i < TEXT_FONT.map.length; i += 2) {
+      code += TEXT_FONT.map[i];
+      glyphs.set(code, TEXT_FONT.map[i + 1]);
+    }
+    return glyphs;
+  }
+
+  const glyphOf = (character) => glyphMap().get(character.codePointAt(0)) || glyphMap().get(63);
+
+  function measure(text, size) {
+    let width = 0;
+    for (const character of text) width += TEXT_FONT.widths[glyphOf(character)];
+    return (width * size) / 1000;
+  }
+
+  /** Bricht eine Zeile am Wortende um, überlange Wörter notfalls im Wort. */
+  function wrap(text, size, maximum) {
+    const lines = [];
+    let current = "";
+    for (let word of text.split(" ")) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (measure(candidate, size) <= maximum) { current = candidate; continue; }
+      if (current) lines.push(current);
+      while (measure(word, size) > maximum) {
+        let cut = word.length - 1;
+        while (cut > 1 && measure(word.slice(0, cut), size) > maximum) cut--;
+        lines.push(word.slice(0, cut));
+        word = word.slice(cut);
+      }
+      current = word;
+    }
+    if (current || lines.length === 0) lines.push(current);
+    return lines;
+  }
+
+  /** Setzt den Text einer Scan-Seite. Tabulatoren werden zu ausgerichteten Spalten. */
+  function layoutText(text, size, maximum) {
+    const rows = text.normalize("NFC").replace(/\r/g, "").split("\n");
+    const lines = []; // je Zeile eine Liste aus { x, text }
+    for (let i = 0; i < rows.length;) {
+      if (!rows[i].includes("\t")) {
+        for (const line of wrap(rows[i], size, maximum)) lines.push(line ? [{ x: 0, text: line }] : []);
+        i++;
+        continue;
+      }
+      // Aufeinanderfolgende Tabellenzeilen teilen sich die Spaltenbreiten.
+      let end = i;
+      while (end < rows.length && (rows[end].includes("\t") ||
+        (rows[end] === "" && end + 1 < rows.length && rows[end + 1].includes("\t")))) end++;
+      const table = rows.slice(i, end).filter((row) => row !== "").map((row) => row.split("\t"));
+      const widths = [];
+      for (const cells of table) cells.forEach((cell, k) => { widths[k] = Math.max(widths[k] || 0, measure(cell, size)); });
+      const gap = 18;
+      const total = widths.reduce((sum, w) => sum + w + gap, -gap);
+      if (total > maximum) {
+        for (const cells of table) for (const line of wrap(cells.join("   "), size, maximum)) lines.push([{ x: 0, text: line }]);
+      } else {
+        for (const cells of table) {
+          let x = 0;
+          lines.push(cells.map((cell, k) => {
+            const item = { x, text: cell };
+            x += widths[k] + gap;
+            return item;
+          }));
+        }
+      }
+      if (end < rows.length) lines.push([]);
+      i = end;
+    }
+    return lines;
+  }
+
+  /** Schlichtes Text-PDF: eine neue A4-Seite je Scan, echte, markierbare Schrift. */
+  async function buildText(texts, title) {
+    const size = 11, leading = 15.5, margin = 62;
+    const linesPerPage = Math.floor((A4_LONG - margin * 2) / leading);
+    const sheets = [];
+    for (const text of texts) {
+      const lines = layoutText(text, size, A4_SHORT - margin * 2);
+      for (let k = 0; k === 0 || k < lines.length; k += linesPerPage) sheets.push(lines.slice(k, k + linesPerPage));
+    }
+    const file = createDocument(title);
+    const [fontId, descendantId, descriptorId, fontFileId, unicodeId] = [4, 5, 6, 7, 8];
+    const used = new Map();
+    const pageIds = [];
+    for (let i = 0; i < sheets.length; i++) {
+      let content = `BT\n/F1 ${size} Tf\n`;
+      sheets[i].forEach((line, row) => {
+        const y = A4_LONG - margin - size - row * leading;
+        for (const { x, text } of line) {
+          let hex = "";
+          for (const character of text) {
+            const glyph = glyphOf(character);
+            if (!used.has(glyph)) used.set(glyph, character);
+            hex += HEX(glyph);
+          }
+          if (hex) content += `1 0 0 1 ${(margin + x).toFixed(2)} ${y.toFixed(2)} Tm\n<${hex}> Tj\n`;
+        }
+      });
+      content += "ET";
+      const pageId = 9 + i * 2;
+      pageIds.push(pageId);
+      file.object(pageId, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${A4_SHORT} ${A4_LONG}] ` +
+        `/Resources << /Font << /F1 ${fontId} 0 R >> >> /Contents ${pageId + 1} 0 R >>`);
+      file.stream(pageId + 1, "/Filter /FlateDecode", new Blob([await deflate(new TextEncoder().encode(content))]));
+    }
+
+    const fontBytes = Uint8Array.from(atob(TEXT_FONT.data), (c) => c.charCodeAt(0));
+    const name = "ADSCAN+AutoDocSans";
+    file.object(fontId, `<< /Type /Font /Subtype /Type0 /BaseFont /${name} /Encoding /Identity-H ` +
+      `/DescendantFonts [${descendantId} 0 R] /ToUnicode ${unicodeId} 0 R >>`);
+    file.object(descendantId, `<< /Type /Font /Subtype /CIDFontType2 /BaseFont /${name} ` +
+      "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /CIDToGIDMap /Identity " +
+      `/FontDescriptor ${descriptorId} 0 R /DW 556 /W [0 [${TEXT_FONT.widths.join(" ")}]] >>`);
+    file.object(descriptorId, `<< /Type /FontDescriptor /FontName /${name} /Flags 32 /FontBBox [${TEXT_FONT.box.join(" ")}] ` +
+      `/ItalicAngle 0 /Ascent ${TEXT_FONT.ascent} /Descent ${TEXT_FONT.descent} /CapHeight ${TEXT_FONT.capHeight} /StemV 80 /FontFile2 ${fontFileId} 0 R >>`);
+    file.stream(fontFileId, `/Filter /FlateDecode /Length1 ${fontBytes.length}`, new Blob([await deflate(fontBytes)]));
+
+    // Rückübersetzung der Glyphen, damit Kopieren und Suchen im PDF klappen.
+    const entries = Array.from(used, ([glyph, character]) => {
+      let hex = "";
+      for (let k = 0; k < character.length; k++) hex += HEX(character.charCodeAt(k));
+      return `<${HEX(glyph)}> <${hex}>`;
+    });
+    let map = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n" +
+      "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n" +
+      "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n";
+    for (let k = 0; k < entries.length; k += 100) {
+      const chunk = entries.slice(k, k + 100);
+      map += `${chunk.length} beginbfchar\n${chunk.join("\n")}\nendbfchar\n`;
+    }
+    map += "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend";
+    file.stream(unicodeId, "/Filter /FlateDecode", new Blob([await deflate(new TextEncoder().encode(map))]));
+    return file.finish(pageIds);
+  }
+
+  return { build, buildText, deflate };
+})();
+
+/* =====================================================================
+ * TEIL 3: RECHENWERK
+ * Führt die Bildverarbeitung im Web Worker aus. Falls der Browser keinen
+ * Worker aus einer lokalen Datei erlaubt, rechnet der Hauptthread.
+ * ===================================================================== */
+const Engine = (() => {
+  "use strict";
+
+  let worker = null;
+  let fallback = null;
+  let nextId = 1;
+  const pending = new Map();
+
+  function useFallback() {
+    if (worker) worker.terminate();
+    worker = null;
+    if (!fallback) fallback = createVisionCore();
+  }
+
+  const ready = new Promise((resolve) => {
+    let settled = false;
+    const finish = (works) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!works) useFallback();
+      resolve();
+    };
+    const timer = setTimeout(() => finish(false), 3000);
+    try {
+      const source = `const SHEET_MODEL = ${JSON.stringify(SHEET_MODEL)};
+        const EDGE_MODEL = ${JSON.stringify(EDGE_MODEL)};
+        const core = (${createVisionCore.toString()})();
+        self.onmessage = (event) => {
+          const { id, command, payload } = event.data;
+          try {
+            const result = core.run(command, payload);
+            const transfer = [];
+            if (result && result.pixels) transfer.push(result.pixels);
+            if (result && result.bits) transfer.push(result.bits);
+            if (result && result.proofs) for (const proof of result.proofs) transfer.push(proof.pixels);
+            self.postMessage({ id, result }, transfer);
+          } catch (error) {
+            self.postMessage({ id, error: String((error && error.message) || error) });
+          }
+        };`;
+      const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+      worker = new Worker(url);
+      worker.onmessage = (event) => {
+        const { id, result, error } = event.data;
+        if (id === 0) { finish(true); return; }
+        const job = pending.get(id);
+        if (!job) return;
+        pending.delete(id);
+        if (error) job.reject(new Error(error));
+        else job.resolve(result);
+      };
+      worker.onerror = (event) => {
+        event.preventDefault();
+        if (!settled) { finish(false); return; }
+        useFallback();
+        for (const job of pending.values()) job.reject(new Error("Die Bildverarbeitung wurde unterbrochen."));
+        pending.clear();
+      };
+      worker.postMessage({ id: 0, command: "ping" });
+    } catch (error) {
+      finish(false);
+    }
+  });
+
+  /** Pixel werden übergeben statt kopiert, das spart Arbeitsspeicher. */
+  async function run(command, payload = {}) {
+    await ready;
+    if (!worker) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return fallback.run(command, payload);
+    }
+    return new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      worker.postMessage({ id, command, payload }, payload.pixels ? [payload.pixels] : []);
+    });
+  }
+
+  return { run };
+})();
+
+/* =====================================================================
+ * TEIL 4: BILDER LADEN UND SCHREIBEN
+ * ===================================================================== */
+const Images = (() => {
+  "use strict";
+
+  // Safari auf dem iPad erlaubt höchstens 16,7 Megapixel pro Canvas.
+  const MAX_PIXELS = 16000000;
+
+  function loadElement(blob) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(blob);
+      const image = new Image();
+      image.decoding = "async";
+      image.onload = () => resolve({ image, release: () => { image.src = ""; URL.revokeObjectURL(url); } });
+      image.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error("Dieses Bildformat kann der Browser nicht öffnen."));
+      };
+      image.src = url;
+    });
+  }
+
+  /** Lädt ein Foto auf eine Canvas, begrenzt auf maxSide. Die EXIF-Drehung übernimmt der Browser. */
+  async function toCanvas(blob, maxSide, canvas = document.createElement("canvas")) {
+    const { image, release } = await loadElement(blob);
+    try {
+      // Safari zeichnet sonst gelegentlich ein noch nicht dekodiertes, leeres Bild.
+      if (image.decode) await image.decode().catch(() => undefined);
+      const naturalWidth = image.naturalWidth;
+      const naturalHeight = image.naturalHeight;
+      if (!naturalWidth || !naturalHeight) throw new Error("Das Bild enthält keine Pixel.");
+      const scale = Math.min(
+        1,
+        maxSide / Math.max(naturalWidth, naturalHeight),
+        Math.sqrt(MAX_PIXELS / (naturalWidth * naturalHeight))
+      );
+      canvas.width = Math.max(1, Math.round(naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(naturalHeight * scale));
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      if (!context) throw new Error("Zu wenig Arbeitsspeicher für dieses Bild.");
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.imageSmoothingQuality = "high";
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      return canvas;
+    } finally {
+      release();
+    }
+  }
+
+  /** Gibt den Grafikspeicher sofort frei, statt auf die Speicherbereinigung zu warten. */
+  function dispose(canvas) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+
+  async function readPixels(blob, maxSide) {
+    const canvas = await toCanvas(blob, maxSide);
+    try {
+      const { width, height } = canvas;
+      const pixels = canvas.getContext("2d").getImageData(0, 0, width, height).data.buffer;
+      return { pixels, width, height };
+    } finally {
+      dispose(canvas);
+    }
+  }
+
+  function draw(canvas, pixels, width, height) {
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
+  }
+
+  async function toJpeg(pixels, width, height, quality) {
+    const canvas = document.createElement("canvas");
+    try {
+      draw(canvas, pixels, width, height);
+      return await new Promise((resolve, reject) => {
+        canvas.toBlob(
+          (blob) => (blob ? resolve(blob) : reject(new Error("Das Bild konnte nicht gespeichert werden."))),
+          "image/jpeg",
+          quality
+        );
+      });
+    } finally {
+      dispose(canvas);
+    }
+  }
+
+  /** Verlustfreies Bild für die Texterkennung. */
+  async function toPng(pixels, width, height) {
+    const canvas = document.createElement("canvas");
+    try {
+      draw(canvas, pixels, width, height);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      if (!blob) throw new Error("Zu wenig Arbeitsspeicher für dieses Bild.");
+      return await blob.arrayBuffer();
+    } finally {
+      dispose(canvas);
+    }
+  }
+
+  return { toCanvas, readPixels, draw, toJpeg, toPng, dispose };
+})();
+
+/* =====================================================================
+ * TEIL 5: TEXTERKENNUNG
+ * Spricht mit ocr/worker.js. Programm und Sprachdaten liegen neben der App
+ * und werden für den Flugmodus gespeichert.
+ * ===================================================================== */
+const TextEngine = (() => {
+  "use strict";
+
+  const LANGUAGES = [
+    ["deu", "Deutsch"], ["eng", "Englisch"], ["fra", "Französisch"], ["spa", "Spanisch"], ["ita", "Italienisch"],
+    ["por", "Portugiesisch"], ["nld", "Niederländisch"], ["pol", "Polnisch"], ["tur", "Türkisch"], ["ces", "Tschechisch"],
+    ["dan", "Dänisch"], ["swe", "Schwedisch"], ["nor", "Norwegisch"], ["fin", "Finnisch"], ["hun", "Ungarisch"],
+    ["ron", "Rumänisch"], ["hrv", "Kroatisch"], ["slk", "Slowakisch"], ["slv", "Slowenisch"], ["bos", "Bosnisch"],
+    ["srp_latn", "Serbisch (lateinisch)"], ["sqi", "Albanisch"], ["lat", "Latein"], ["afr", "Afrikaans"],
+    ["aze", "Aserbaidschanisch"], ["eus", "Baskisch"], ["bre", "Bretonisch"], ["ceb", "Cebuano"], ["epo", "Esperanto"],
+    ["est", "Estnisch"], ["fao", "Färöisch"], ["fil", "Filipino"], ["glg", "Galicisch"], ["hat", "Haitianisch"],
+    ["ind", "Indonesisch"], ["gle", "Irisch"], ["isl", "Isländisch"], ["jav", "Javanisch"], ["cat", "Katalanisch"],
+    ["cos", "Korsisch"], ["lav", "Lettisch"], ["lit", "Litauisch"], ["ltz", "Luxemburgisch"], ["msa", "Malaiisch"],
+    ["mlt", "Maltesisch"], ["mri", "Maori"], ["oci", "Okzitanisch"], ["que", "Quechua"], ["gla", "Schottisch-Gälisch"],
+    ["swa", "Suaheli"], ["sun", "Sundanesisch"], ["ton", "Tongaisch"], ["uzb", "Usbekisch"], ["vie", "Vietnamesisch"],
+    ["cym", "Walisisch"], ["fry", "Westfriesisch"], ["yor", "Yoruba"]
+  ];
+
+  let worker = null;
+  let nextId = 1;
+  const pending = new Map();
+
+  const isAvailable = () => /^https?:$/.test(location.protocol) &&
+    typeof WebAssembly === "object" && typeof DecompressionStream === "function";
+
+  function explain(message) {
+    if (/LANGUAGE_MISSING|Load failed|Failed to fetch|NetworkError/i.test(message)) {
+      return "Eine Sprache ist noch nicht auf diesem Gerät gespeichert. Bitte einmal mit Internet laden.";
+    }
+    if (/memory|allocation/i.test(message)) return "Zu wenig Arbeitsspeicher. Bitte weniger Sprachen wählen.";
+    return "Die Texterkennung konnte nicht gestartet werden.";
+  }
+
+  function start() {
+    worker = new Worker("ocr/worker.js");
+    worker.onmessage = (event) => {
+      const { id, result, error, progress } = event.data;
+      const job = pending.get(id);
+      if (!job) return;
+      if (progress !== undefined) { job.onProgress(progress); return; }
+      pending.delete(id);
+      if (error) job.reject(new Error(explain(error)));
+      else job.resolve(result);
+    };
+    worker.onerror = (event) => {
+      event.preventDefault();
+      stop(explain(event.message || ""));
+    };
+  }
+
+  function run(command, payload, onProgress = () => undefined) {
+    if (!worker) start();
+    return new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject, onProgress });
+      worker.postMessage({ id, command, payload }, payload.image ? [payload.image] : []);
+    });
+  }
+
+  /** Beendet den Worker und gibt den Speicher der Sprachmodelle frei. */
+  function stop(reason = "ABORTED") {
+    if (worker) worker.terminate();
+    worker = null;
+    for (const job of pending.values()) job.reject(new Error(reason));
+    pending.clear();
+  }
+
+  return { LANGUAGES, isAvailable, run, stop };
+})();
+
+/* =====================================================================
+ * TEIL 6: ABLAGE
+ * Speichert Scans in der Datenbank des Browsers (IndexedDB), nur auf diesem
+ * Gerät. Bilder liegen als ArrayBuffer darin, weil Safari Blobs in der
+ * Datenbank schon verloren hat. Ohne Datenbank (Vorschau, privater Modus)
+ * arbeitet die App weiter wie bisher nur im Arbeitsspeicher.
+ * ===================================================================== */
+const Store = (() => {
+  "use strict";
+
+  const NAME = "autodocscanner";
+  let database = null;
+
+  const settled = (request) => new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+
+  /** Führt work in einer Transaktion aus und wartet, bis wirklich alles geschrieben ist. */
+  function transact(names, mode, work) {
+    return new Promise((resolve, reject) => {
+      if (!database) { reject(new Error("Keine Datenbank")); return; }
+      const transaction = database.transaction(names, mode);
+      let result;
+      transaction.oncomplete = () => resolve(result);
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error || new Error("Speichern abgebrochen"));
+      Promise.resolve(work(transaction)).then((value) => { result = value; }, (error) => {
+        try { transaction.abort(); } catch (ignored) { /* schon beendet */ }
+        reject(error);
+      });
+    });
+  }
+
+  async function open() {
+    if (typeof indexedDB !== "object" || !indexedDB) return false;
+    try {
+      const request = indexedDB.open(NAME, 1);
+      request.onupgradeneeded = () => {
+        const base = request.result;
+        base.createObjectStore("scans", { keyPath: "id" });
+        base.createObjectStore("pages", { keyPath: "id" }).createIndex("scan", "scanId");
+        base.createObjectStore("photos", { keyPath: "id" }).createIndex("scan", "scanId");
+      };
+      // Manche Vorschaufenster antworten nie, dann geht es ohne Datenbank weiter.
+      database = await Promise.race([settled(request), new Promise((_, reject) => setTimeout(() => reject(new Error("Zeit abgelaufen")), 4000))]);
+      database.onversionchange = () => database.close();
+      // Beendet das System die Verbindung im Hintergrund, wird sie beim nächsten Zugriff neu geöffnet.
+      database.onclose = () => { database = null; };
+      return true;
+    } catch (error) {
+      console.warn("Ablage nicht verfügbar", error);
+      database = null;
+      return false;
+    }
+  }
+
+  let available = false;
+  async function connect() {
+    available = await open();
+    return available;
+  }
+
+  /** Nach langer Pause im Hintergrund kann die Verbindung weg sein: einmal neu öffnen und wiederholen. */
+  async function reliable(task) {
+    if (!available) throw new Error("Keine Datenbank");
+    if (!database) await open();
+    try {
+      return await task();
+    } catch (error) {
+      if (!error || (error.name !== "InvalidStateError" && error.name !== "UnknownError")) throw error;
+      if (!(await open())) throw error;
+      return task();
+    }
+  }
+
+  const all = (store, scanId) => settled(scanId === undefined ? store.getAll() : store.index("scan").getAll(scanId));
+
+  return {
+    connect,
+    isAvailable: () => available,
+    scans: () => reliable(() => transact(["scans"], "readonly", (t) => all(t.objectStore("scans")))),
+    pages: (scanId) => reliable(() => transact(["pages"], "readonly", (t) => all(t.objectStore("pages"), scanId))),
+    async photo(id) {
+      const record = await reliable(() => transact(["photos"], "readonly", (t) => settled(t.objectStore("photos").get(id))));
+      if (!record) throw new Error("Das Originalfoto ist nicht mehr gespeichert.");
+      return new Blob([record.data], { type: record.type });
+    },
+    putPhoto: (record) => reliable(() => transact(["photos"], "readwrite", (t) => settled(t.objectStore("photos").put(record)))),
+    putScan: (record, pages = []) => reliable(() => transact(["scans", "pages"], "readwrite", (t) => {
+      for (const page of pages) t.objectStore("pages").put(page);
+      return settled(t.objectStore("scans").put(record));
+    })),
+    markDeleted: (id) => reliable(() => transact(["scans"], "readwrite", async (t) => {
+      const store = t.objectStore("scans");
+      const record = await settled(store.get(id));
+      if (record) store.put({ ...record, deleted: true });
+    })),
+    /** Entfernt alles, was zum Scan gehört. Mit keep bleiben die genannten Seiten und ihre Fotos. */
+    clear: (scanId, keep = null) => reliable(() => transact(["scans", "pages", "photos"], "readwrite", async (t) => {
+      if (!keep) t.objectStore("scans").delete(scanId);
+      for (const name of ["pages", "photos"]) {
+        const store = t.objectStore(name);
+        for (const key of await settled(store.index("scan").getAllKeys(scanId))) {
+          if (!keep || !keep[name].has(key)) store.delete(key);
+        }
+      }
+    }))
+  };
+})();
+
+/* =====================================================================
+ * TEIL 7: ANWENDUNG
+ * ===================================================================== */
+(() => {
+  "use strict";
+
+  const BLURRY_BELOW = 0.5;       // Schärfe, unter der Schrift sichtbar verwaschen ist
+  const MISSING_ABOVE = 0.7;       // ab hier ist im Foto wahrscheinlich Text abgeschnitten
+  const PROOF_SOURCE_SIDE = 1800; // Auflösung für Erkennung und Vorschau
+  const PROOF_DPI = 92;           // ergibt rund 760 x 1075 Pixel je A4-Seite
+  const EDITOR_SIDE = 2400;       // genug Reserve für die Lupe
+
+  const MODES = [
+    { id: "color", name: "Farbe" },
+    { id: "bw", name: "Schwarz-Weiß" },
+    { id: "gray", name: "Graustufen" },
+    { id: "original", name: "Original" }
+  ];
+
+  const QUALITIES = {
+    high: { dpi: 300, bitDpi: 300, jpeg: 0.92 },
+    medium: { dpi: 200, bitDpi: 240, jpeg: 0.82 },
+    small: { dpi: 150, bitDpi: 200, jpeg: 0.66 }
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  const DEFAULT_LOOK = { mode: "color", brightness: 0, contrast: 0, soften: true };
+
+  /** Eindeutig auch über Neustarts hinweg, denn Seiten und Fotos liegen in der Ablage. */
+  let lastId = 0;
+  const newId = () => `${Date.now().toString(36)}-${(++lastId).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+  /** Ein Scan: Seiten in Reihenfolge des späteren PDFs und die Einstellungen für alle Seiten. */
+  function createScan(basis) {
+    return {
+      id: newId(),
+      name: "",
+      folder: "",
+      created: Date.now(),
+      changed: Date.now(),
+      exported: 0,        // wann zuletzt ein PDF gesichert wurde
+      look: { ...(basis ? basis.look : DEFAULT_LOOK) },
+      flatten: basis ? basis.flatten : true, // gewölbte Seiten automatisch glattziehen
+      spread: basis ? basis.spread : false,
+      sized: false,       // im PDF in wirklicher Größe statt ganzseitig
+      pages: [],          // null = liegt nur in der Ablage
+      total: 0,           // Fotos im laufenden Durchgang, für den Fortschritt
+      count: 0,
+      cover: null,
+      words: ""
+    };
+  }
+
+  /** Der Scan, der gerade bearbeitet wird. */
+  let scan = createScan();
+  let quality = "high";
+  let exporting = false;
+
+  /**
+   * Läuft die App nur in einer Vorschau, zum Beispiel in einem Chat? Solche Fenster
+   * sperren Downloads. Safari auf iPad und iPhone kann Dateien immer teilen, eine Vorschau nicht.
+   */
+  const IN_PREVIEW = (() => {
+    const isMobileApple = /iPad|iPhone/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+    return window.top !== window || !/^(https?|file):$/.test(location.protocol) || (isMobileApple && !navigator.canShare);
+  })();
+
+  const lookOf = (page) => page.look || page.scan.look;
+  const sameLook = (a, b) => a.mode === b.mode && a.brightness === b.brightness &&
+    a.contrast === b.contrast && a.soften === b.soften;
+  const flattenOf = (page) => (page.flatten === null ? page.scan.flatten : page.flatten);
+  const isUsable = (page) => page.status === "done" || page.status === "review";
+
+  // Fokusrahmen nur bei Bedienung mit Tastatur, nicht nach einem Fingertipp.
+  document.addEventListener("keydown", () => document.documentElement.classList.add("keyboard"), true);
+  document.addEventListener("pointerdown", () => document.documentElement.classList.remove("keyboard"), true);
+
+  /* ---------- 7.1 Hinweise ---------- */
+
+  let toastTimer = 0;
+  function showToast(text, actionLabel, action) {
+    clearTimeout(toastTimer);
+    $("toast-text").textContent = text;
+    const button = $("toast-action");
+    button.hidden = !actionLabel;
+    button.textContent = actionLabel || "";
+    button.onclick = () => {
+      $("toast").hidden = true;
+      action();
+    };
+    $("toast").hidden = false;
+    toastTimer = setTimeout(() => { $("toast").hidden = true; }, 6500);
+  }
+
+  /* ---------- Aufklappfenster: Menüs und "Anpassen" ---------- */
+
+  const popups = (() => {
+    const MARGIN = 12;
+    let current = null; // { panel, anchor }
+
+    function close(returnFocus) {
+      if (!current) return;
+      const { panel, anchor } = current;
+      current = null;
+      panel.hidden = true;
+      anchor.setAttribute("aria-expanded", "false");
+      if (returnFocus && anchor.isConnected) anchor.focus({ preventScroll: true });
+    }
+
+    /** Öffnet das Fenster am Knopf, unterhalb oder darüber, je nachdem, wo Platz ist. */
+    function toggle(panel, anchor) {
+      const wasOpen = current && current.panel === panel && current.anchor === anchor;
+      close();
+      if (wasOpen) return;
+      $("toast").hidden = true;
+      panel.hidden = false;
+      const box = anchor.getBoundingClientRect();
+      const { offsetWidth: width, offsetHeight: height } = panel;
+      const below = box.bottom + 4;
+      const top = below + height + MARGIN <= window.innerHeight ? below : box.top - 4 - height;
+      panel.style.left = `${Math.max(MARGIN, Math.min(window.innerWidth - width - MARGIN, box.right - width + 10))}px`;
+      panel.style.top = `${Math.max(MARGIN, Math.min(window.innerHeight - height - MARGIN, top))}px`;
+      anchor.setAttribute("aria-expanded", "true");
+      current = { panel, anchor };
+      const first = panel.querySelector("button:not([hidden]):not(:disabled), input");
+      if (first) first.focus({ preventScroll: true });
+    }
+
+    // Ein Tipp daneben schließt nur das Fenster und löst sonst nichts aus.
+    let swallowClick = false;
+    document.addEventListener("pointerdown", (event) => {
+      swallowClick = false;
+      if (!current || current.panel.contains(event.target) || current.anchor.contains(event.target)) return;
+      if ($("toast").contains(event.target)) { close(); return; }
+      swallowClick = true;
+      event.stopPropagation();
+      close();
+    }, true);
+    document.addEventListener("click", (event) => {
+      if (!swallowClick) return;
+      swallowClick = false;
+      event.stopPropagation();
+      event.preventDefault();
+    }, true);
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !current) return;
+      event.stopPropagation();
+      event.preventDefault();
+      close(true);
+    }, true);
+    window.addEventListener("resize", () => close());
+    return { toggle, close };
+  })();
+
+  /* ---------- Name des Scans ---------- */
+
+  const dayName = (time) => `Scan ${new Date(time).toLocaleDateString("de-DE", { day: "numeric", month: "long" })}`;
+  const nameOfScan = () => scan.name || dayName(scan.created);
+
+  function showName() {
+    $("doc-name").value = nameOfScan();
+    $("doc-name-box").dataset.value = nameOfScan();
+  }
+
+  function setName(value) {
+    const name = value.trim() || dayName(scan.created);
+    if (name !== scan.name) {
+      scan.name = name;
+      saver.schedule(scan);
+    }
+    showName();
+  }
+
+  $("doc-name").addEventListener("input", (event) => { $("doc-name-box").dataset.value = event.target.value; });
+  $("doc-name").addEventListener("change", (event) => setName(event.target.value));
+  $("doc-name").addEventListener("keydown", (event) => { if (event.key === "Enter") event.target.blur(); });
+
+  /* ---------- 7.2 Stapel befüllen ---------- */
+
+  function createPage(file, photoId, owner = scan) {
+    return {
+      id: newId(),
+      scan: owner,
+      photoId,            // Beide Seiten eines Buchs stammen aus demselben Foto
+      file,               // null, sobald das Foto sicher in der Ablage liegt
+      status: "waiting",
+      error: "",
+      note: "",           // warum nicht geschnitten wurde
+      suggestions: [],    // andere mögliche Rahmen, per Knopf "Vorschlag" der Reihe nach eingesetzt
+      sheets: [],         // mehrere gleichwertige Blätter: ein Rahmen für jedes
+      warnings: [],       // Hinweise zum Foto, etwa eine abgeschnittene Seite
+      turn: 0,            // so viele Vorschläge wurden schon durchgeblättert, 0 = erster Rahmen
+      corners: null,
+      spreadIndex: -1,    // 0 = linke, 1 = rechte Buchseite, -1 = einzelnes Blatt
+      adjusted: false,    // von Hand geändert
+      rotation: 0,
+      format: "auto",
+      kind: "",           // erkannt: "card", "bon80", "bon58" oder "" (etwas anderes)
+      size: "auto",       // wirkliche Größe: "auto", eine aus SIZES oder die Breite in Millimetern
+      look: null,
+      flatten: null,      // eigene Einstellung zum Glattziehen, null = wie der Stapel
+      bend: null,         // gemessene Wölbung, null = Seite ist flach
+      proof: null,        // entzerrt, ungefiltert (JPEG)
+      plan: null,
+      picture: null,      // die Kachel als JPEG
+      thumbnail: "",      // Objekt-URL der gefilterten Kachel
+      version: 0,         // erhöht sich bei jeder sichtbaren Änderung
+      shownVersion: -1,
+      proofStale: false,
+      savedAs: "",        // letzter gespeicherter Stand, siehe saver
+      text: null          // { key, value } der letzten Texterkennung
+    };
+  }
+
+  /* ---------- Wirkliche Größe ----------
+   * Aus einem Foto lässt sich nicht messen, wie groß ein Blatt wirklich ist. Karten und
+   * Bons verraten sich aber durch Form und Schrift. Alles andere wählt man von Hand.
+   * -------------------------------------- */
+
+  const SIZES = [
+    { id: "a4", name: "A4", long: 297, short: 210 },
+    { id: "a5", name: "A5", long: 210, short: 148 },
+    { id: "a6", name: "A6", long: 148, short: 105 },
+    { id: "card", name: "Karte", long: 85.6, short: 55, shape: [85 / 55, 85.6 / 53.98] },
+    { id: "photo", name: "Foto 10 × 15 cm", long: 150, short: 100, shape: [1.5, 1.5] },
+    { id: "bon80", name: "Bon 80 mm", width: 80 },
+    { id: "bon58", name: "Bon 58 mm", width: 58 }
+  ];
+  const sizeNamed = (id) => SIZES.find((size) => size.id === id);
+  const sizeOf = (page) => (page.size === "auto" ? page.kind : page.size);
+  const shapeOf = (size) => (sizeNamed(size) || {}).shape || null;
+
+  /**
+   * Breite und Höhe der fertigen Seite in Millimetern, null = unbekannt.
+   * ratio ist Breite zu Höhe, so wie die Seite nach dem Drehen steht.
+   */
+  function millimetres(size, ratio) {
+    if (!size) return null;
+    if (typeof size === "number") return { width: size, height: size / ratio };
+    const { width, long, short } = sizeNamed(size);
+    // Ein Bon ist so breit wie die Papierrolle. Liegt er quer, ist das seine Höhe.
+    if (width) return ratio > 1.3 ? { width: width * ratio, height: width } : { width, height: width / ratio };
+    const across = ratio > 1 ? long : short, down = ratio > 1 ? short : long;
+    const scale = Math.min(across, down * ratio);
+    return { width: scale, height: scale / ratio };
+  }
+
+  /* ---------- 7.3 Startseite, Ablage und automatisches Speichern ----------
+   * Bearbeitet wird immer genau ein Scan (scan). Alle Scans stehen in library.
+   * Weggelegte Scans liegen nur noch in der Datenbank (pages = null). Ohne
+   * Datenbank bleiben sie bis zum Schließen der App im Arbeitsspeicher.
+   * ---------------------------------------------------------------------- */
+
+  let view = "home";      // "home", "archive" oder "scan"
+  let library = [];
+  const isOpen = (page) => page.status === "waiting" || page.status === "working";
+  const countPages = (count) => (count === 1 ? "1 Seite" : `${count} Seiten`);
+  const newestFirst = (a, b) => b.changed - a.changed;
+  const pageCount = (entry) => (entry.pages ? entry.pages.length : entry.count);
+
+  const SETTINGS = {
+    read(key) { try { return localStorage.getItem(`autodocscanner-${key}`); } catch (error) { return null; } },
+    write(key, value) {
+      try {
+        if (value === null) localStorage.removeItem(`autodocscanner-${key}`);
+        else localStorage.setItem(`autodocscanner-${key}`, value);
+      } catch (error) { /* privater Modus: gilt nur bis zum Schließen */ }
+    }
+  };
+
+  /** Das Originalfoto, aus dem Arbeitsspeicher oder aus der Ablage. */
+  const photoOf = async (page) => page.file || Store.photo(page.photoId);
+
+  const saver = (() => {
+    // Diese Angaben einer Seite wandern in die Ablage. Bilder stehen daneben als ArrayBuffer.
+    const KEPT = ["photoId", "error", "note", "suggestions", "sheets", "warnings", "warned", "reported", "turn", "before", "corners",
+      "spreadIndex", "adjusted", "checked", "rotation", "format", "kind", "size", "look", "flatten", "bend", "plan", "text", "bytes"];
+    const waiting = new Set();
+    const savedPhotos = new Set();
+    const photoJobs = new Map();
+    let timer = 0;
+    let running = null;
+    let toldFull = false;
+
+    const pack = async (blob) => (blob ? blob.arrayBuffer() : null);
+
+    function describePage(page) {
+      const data = { id: page.id, scanId: page.scan.id };
+      for (const key of KEPT) data[key] = page[key] === undefined ? null : page[key];
+      data.status = page.status === "working" ? "waiting" : page.status;
+      data.stale = page.proofStale;
+      return data;
+    }
+
+    /** Speichert das Foto einer Seite. Danach muss es nicht mehr im Arbeitsspeicher liegen. */
+    async function keepPhoto(page) {
+      const { photoId, file } = page;
+      if (!file || savedPhotos.has(photoId)) return;
+      if (!photoJobs.has(photoId)) {
+        photoJobs.set(photoId, (async () => {
+          const data = await file.arrayBuffer();
+          await Store.putPhoto({ id: photoId, scanId: page.scan.id, type: file.type || "image/jpeg", data });
+          savedPhotos.add(photoId);
+          page.bytes = data.byteLength;
+        })().finally(() => photoJobs.delete(photoId)));
+      }
+      await photoJobs.get(photoId);
+    }
+
+    async function write(target) {
+      if (target.deleted || !target.pages) return;
+      // Die zweite Hälfte einer Doppelseite zählt erst, wenn sie fertig erkannt ist.
+      const pages = target.pages.filter((page) => page.status !== "working" || page.first !== false);
+      if (pages.length === 0 && !target.stored) return;
+      for (const page of pages) {
+        if (page.file) {
+          await keepPhoto(page);
+          page.file = null;
+        }
+      }
+      const records = [];
+      for (const page of pages) {
+        const data = describePage(page);
+        const key = JSON.stringify(data);
+        const { proof, picture } = page;
+        if (page.savedAs === key && page.savedProof === proof && page.savedPicture === picture) continue;
+        records.push({ page, key, proof, picture, data: { ...JSON.parse(key), proof: await pack(proof), picture: await pack(picture), fresh: page.shownVersion === page.version } });
+      }
+      const usable = pages.find((page) => page.picture);
+      const entry = {
+        id: target.id, name: target.name, folder: target.folder, created: target.created, exported: target.exported,
+        look: { ...target.look }, flatten: target.flatten, spread: target.spread, sized: Boolean(target.sized),
+        order: pages.map((page) => page.id), count: pages.length,
+        bytes: pages.reduce((sum, page) => sum + (page.bytes || 0) + (page.proof ? page.proof.size : 0) + (page.picture ? page.picture.size : 0), 0),
+        words: pages.map((page) => (page.text ? page.text.value : "")).join(" ").slice(0, 200000)
+      };
+      const content = JSON.stringify([entry.look, entry.flatten, entry.spread, entry.sized, entry.order]);
+      const altered = target.savedContent !== undefined && (target.savedContent !== content || records.some((r) => contentOf(r.data) !== r.page.savedContent));
+      if (altered || !target.stored) target.changed = Date.now();
+      const key = JSON.stringify([entry, target.changed]);
+      const cover = usable ? usable.picture : null;
+      if (records.length === 0 && target.savedAs === key && target.savedCover === cover) return;
+      await Store.putScan({ ...entry, changed: target.changed, cover: await pack(cover) }, records.map((r) => r.data));
+      for (const r of records) {
+        r.page.savedAs = r.key;
+        r.page.savedProof = r.proof;
+        r.page.savedPicture = r.picture;
+        r.page.savedContent = contentOf(r.data);
+      }
+      Object.assign(target, { savedAs: key, savedCover: cover, savedContent: content, stored: true, count: entry.count, bytes: entry.bytes, words: entry.words, cover });
+    }
+
+    /** Nur was das PDF verändert. Reine Rechenergebnisse machen einen gesicherten Scan nicht wieder "ungesichert". */
+    const contentOf = (data) => JSON.stringify([data.corners, data.rotation, data.format, data.look, data.flatten, data.size]);
+
+    async function drain() {
+      while (waiting.size > 0) {
+        const [target] = waiting;
+        waiting.delete(target);
+        try {
+          await write(target);
+        } catch (error) {
+          console.error(error);
+          target.failed = true;
+          if (!toldFull) {
+            toldFull = true;
+            // Erst nach dem Einlesen, sonst verdeckt die nächste Meldung diese wichtige.
+            whenIdle().then(() => setTimeout(() => showToast(error && error.name === "QuotaExceededError"
+              ? "Der Speicher ist voll. Neue Seiten bleiben nur bis zum Schließen der App."
+              : "Automatisches Speichern klappt gerade nicht. Bitte wichtige Seiten als PDF sichern."), $("toast").hidden ? 0 : 6800));
+          }
+          continue;
+        }
+        target.failed = false;
+      }
+    }
+
+    function flush() {
+      clearTimeout(timer);
+      timer = 0;
+      if (!running) running = drain().finally(() => { running = null; if (waiting.size > 0) schedule(); });
+      return running;
+    }
+
+    function schedule(target) {
+      if (target) waiting.add(target);
+      if (!Store.isAvailable() || timer) return;
+      timer = setTimeout(flush, 400);
+    }
+
+    /** Gibt einen weggelegten Scan frei, sobald alles gespeichert ist. */
+    async function release(target) {
+      if (!Store.isAvailable() || target === scan || !target.pages) return;
+      waiting.add(target);
+      await flush();
+      if (waiting.has(target)) await flush();
+      if (target === scan || target.failed || !target.pages || target.pages.some((page) => page.file || isOpen(page))) return;
+      const { pages } = target;
+      target.pages = null;
+      for (const page of pages) {
+        if (page.thumbnail) URL.revokeObjectURL(page.thumbnail);
+        page.thumbnail = "";
+        tiles.delete(page.id);
+      }
+      tidy(target, pages);
+    }
+
+    /** Räumt gelöschte Seiten und Fotos endgültig weg. */
+    function tidy(target, pages) {
+      const keep = { pages: new Set(pages.map((page) => page.id)), photos: new Set(pages.map((page) => page.photoId)) };
+      return Store.clear(target.id, keep).catch((error) => console.warn(error));
+    }
+
+    async function load(target) {
+      const records = new Map((await Store.pages(target.id)).map((record) => [record.id, record]));
+      const pages = [];
+      for (const id of target.order || []) {
+        const record = records.get(id);
+        if (!record) continue;
+        const page = createPage(null, record.photoId, target);
+        for (const key of KEPT) if (record[key] !== undefined) page[key] = record[key];
+        page.id = record.id;
+        page.status = record.status;
+        if (record.proof) page.proof = new Blob([record.proof], { type: "image/jpeg" });
+        if (record.picture) {
+          page.picture = new Blob([record.picture], { type: "image/jpeg" });
+          page.thumbnail = URL.createObjectURL(page.picture);
+        }
+        if (isUsable(page)) {
+          page.proofStale = Boolean(record.stale) || !page.proof;
+          page.version = 1;
+          page.shownVersion = record.fresh && page.picture ? 1 : 0;
+        }
+        savedPhotos.add(page.photoId);
+        page.savedAs = JSON.stringify(describePage(page));
+        page.savedProof = page.proof;
+        page.savedPicture = page.picture;
+        page.savedContent = contentOf(describePage(page));
+        pages.push(page);
+      }
+      tidy(target, pages);
+      return pages;
+    }
+
+    const hasUnsaved = () => loadedScans().some((target) => target.pages.length > 0 &&
+      (!Store.isAvailable() || target.failed || waiting.has(target) || target.pages.some((page) => page.file)));
+
+    // Beim Wechsel in eine andere App kann iPadOS die Seite jederzeit beenden: sofort speichern.
+    document.addEventListener("visibilitychange", () => { if (document.hidden && waiting.size > 0 && Store.isAvailable()) flush(); });
+    window.addEventListener("pagehide", () => { if (waiting.size > 0 && Store.isAvailable()) flush(); });
+
+    return { schedule, flush, release, load, tidy, hasUnsaved };
+  })();
+
+  /** Merkt sich den offenen Scan, damit die App nach einer Unterbrechung dort weitermacht. */
+  const openLastTime = SETTINGS.read("offen");
+  function rememberOpen() {
+    SETTINGS.write("offen", view === "scan" && scan.pages.length ? JSON.stringify([scan.id, Date.now()]) : null);
+  }
+
+  function freshName() {
+    const base = dayName(Date.now());
+    const taken = new Set(library.map((entry) => entry.name));
+    let name = base;
+    for (let i = 2; taken.has(name); i++) name = `${base} (${i})`;
+    return name;
+  }
+
+  /** Neue Fotos von der Startseite beginnen einen neuen Scan. Der bisherige liegt in der Ablage. */
+  function beginScan() {
+    const previous = scan;
+    scan = createScan(previous);
+    scan.name = freshName();
+    library.unshift(scan);
+    claim(scan.id);
+    if (previous.pages && !previous.pages.some((page) => isOpen(page) || isDirty(page))) saver.release(previous);
+    bindScan();
+    view = "scan";
+  }
+
+  /** Zeigt Name und Einstellungen des aktuellen Scans in den Bedienelementen. */
+  function bindScan() {
+    bindBatchLook(scan.look);
+    $("flatten-switch").setAttribute("aria-checked", String(scan.flatten));
+    $("spread-switch").setAttribute("aria-checked", String(scan.spread));
+    showName();
+  }
+
+  function goTo(place) {
+    $("toast").hidden = true; // "Rückgängig" gehört zu der Ansicht, die gerade verlassen wird
+    popups.close();
+    selected = null;
+    view = place;
+    renderStack();
+    $("stack-area").scrollTop = 0;
+    if (!Store.isAvailable()) return;
+    // Alles sichern, danach zeigt die Liste auch Änderungen aus einem zweiten Fenster.
+    saver.flush().then(() => syncLibrary()).then(() => { if (view === place && place !== "scan" && !$("ask-dialog").open) renderStack(); }).catch((error) => console.warn(error));
+  }
+  const goHome = () => goTo("home");
+
+  let opening = false;
+  async function openScan(target, quietly = false) {
+    if (opening) return;
+    if (target !== scan) {
+      opening = true;
+      try {
+        if (!(await claim(target.id))) {
+          if (!quietly) showToast("Dieser Scan ist gerade in einem anderen Fenster offen.");
+          return;
+        }
+        if (!target.pages) target.pages = await saver.load(target);
+      } catch (error) {
+        console.error(error);
+        showToast("Dieser Scan ließ sich nicht öffnen. Bitte noch einmal versuchen.");
+        return;
+      } finally {
+        opening = false;
+      }
+      const previous = scan;
+      scan = target;
+      scan.total = scan.pages.filter(isOpen).length;
+      if (previous.pages && !previous.pages.some((page) => isOpen(page) || isDirty(page))) saver.release(previous);
+      bindScan();
+    }
+    if (scan.pages.length === 0) {
+      showToast("In diesem Scan sind keine Seiten mehr.");
+      return;
+    }
+    view = "scan";
+    selected = null;
+    renderStack();
+    $("stack-area").scrollTop = 0;
+    pump();
+    if (!scan.pages.some(isOpen) && !problems.report()) reportWarnings();
+  }
+
+  /** Alle Scans mit Seiten, neueste zuerst. */
+  const shownScans = () => library.filter((entry) => !entry.deleted && pageCount(entry) > 0).sort(newestFirst);
+
+  function renderHome() {
+    const scans = shownScans();
+    const list = $("scan-list");
+    list.textContent = "";
+    list.hidden = scans.length === 0;
+    for (const entry of scans.slice(0, 3)) {
+      const button = document.createElement("button");
+      button.type = "button";
+      const name = document.createElement("span");
+      name.textContent = entry.name;
+      const count = document.createElement("span");
+      count.className = "muted";
+      count.textContent = countPages(pageCount(entry));
+      button.append(name, count);
+      button.addEventListener("click", () => openScan(entry));
+      list.append(button);
+    }
+    $("empty-photos").textContent = scans.length ? "Neuer Scan" : "Fotos wählen";
+    $("camera-button").setAttribute("aria-label", scans.length ? "Neuer Scan mit der Kamera" : "Kamera");
+    $("archive-button").hidden = scans.length === 0;
+  }
+
+  /* Ablage */
+
+  const FOLDER_ALL = "";
+  let folderFilter = FOLDER_ALL;
+  const covers = new Map(); // Kennung des Scans → { blob, url }
+  const foldersInUse = () => [...new Set(shownScans().map((entry) => entry.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b, "de"));
+  const isExported = (entry) => entry.exported >= entry.changed && entry.exported > 0;
+
+  function coverOf(entry) {
+    const first = entry.pages && entry.pages.find((page) => page.picture);
+    const blob = first ? first.picture : entry.cover;
+    const known = covers.get(entry.id);
+    if (known && known.blob === blob) return known.url;
+    if (known) URL.revokeObjectURL(known.url);
+    covers.delete(entry.id);
+    if (!blob) return "";
+    covers.set(entry.id, { blob, url: URL.createObjectURL(blob) });
+    return covers.get(entry.id).url;
+  }
+
+  const dateOf = (time) => {
+    const day = new Date(time);
+    const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(time).setHours(0, 0, 0, 0)) / 86400000);
+    if (days === 0) return "Heute";
+    if (days === 1) return "Gestern";
+    return day.toLocaleDateString("de-DE", { day: "numeric", month: "short", ...(day.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) });
+  };
+
+  function renderArchive() {
+    const scans = shownScans();
+    const folders = foldersInUse();
+    if (!folders.includes(folderFilter)) folderFilter = FOLDER_ALL;
+    const tabs = $("folder-tabs");
+    tabs.hidden = folders.length === 0;
+    tabs.innerHTML = "";
+    for (const folder of [FOLDER_ALL, ...folders]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("role", "radio");
+      button.dataset.value = folder;
+      const label = document.createElement("span");
+      label.textContent = folder || "Alle";
+      button.append(label);
+      tabs.append(button);
+    }
+    selectFolder(folderFilter);
+
+    const query = $("archive-search").value.trim().toLocaleLowerCase("de");
+    const words = query.split(/\s+/).filter(Boolean);
+    const matches = scans.filter((entry) => {
+      if (folderFilter && entry.folder !== folderFilter) return false;
+      const text = `${entry.name} ${entry.folder} ${entry.pages ? entry.pages.map((page) => (page.text ? page.text.value : "")).join(" ") : entry.words}`.toLocaleLowerCase("de");
+      return words.every((word) => text.includes(word));
+    });
+    const list = $("archive-grid");
+    list.textContent = "";
+    for (const entry of matches) {
+      const item = document.createElement("li");
+      item.className = "tile";
+      item.innerHTML = `
+        <button class="tile-open" type="button"><img class="paper" alt="" hidden><span class="placeholder paper"></span></button>
+        <div class="tile-info"><span class="archive-label"><b></b><span></span></span>
+          <button class="dots" type="button" aria-haspopup="true" aria-expanded="false"><i></i><i></i><i></i></button></div>`;
+      const url = coverOf(entry);
+      const image = item.querySelector("img");
+      image.hidden = !url;
+      if (url) image.src = url;
+      item.querySelector(".placeholder").hidden = Boolean(url);
+      item.classList.toggle("several", pageCount(entry) > 1);
+      item.querySelector("b").textContent = entry.name;
+      const facts = [dateOf(entry.changed), countPages(pageCount(entry))];
+      if (isExported(entry)) facts.push("gesichert");
+      item.querySelector(".archive-label > span").textContent = facts.join(", ");
+      item.querySelector(".tile-open").setAttribute("aria-label", `${entry.name}, ${facts.join(", ")}`);
+      item.querySelector(".tile-open").addEventListener("click", () => openScan(entry));
+      item.querySelector(".dots").setAttribute("aria-label", `Weitere Aktionen für ${entry.name}`);
+      item.querySelector(".dots").addEventListener("click", (event) => {
+        menuEntry = entry;
+        popups.toggle($("scan-menu"), event.currentTarget);
+      });
+      list.append(item);
+    }
+    $("archive-none").hidden = matches.length > 0;
+    $("archive-none").textContent = scans.length === 0 ? "Hier liegen später alle deine Scans." : "Nichts gefunden.";
+    showUsage();
+  }
+
+  function showUsage() {
+    const note = $("archive-usage");
+    if (!Store.isAvailable()) {
+      note.textContent = "In dieser Ansicht bleiben Scans nur bis zum Schließen der App.";
+      $("archive-expiry-row").hidden = true;
+      return;
+    }
+    const bytes = shownScans().reduce((sum, entry) => sum + (entry.bytes || 0), 0);
+    const place = isPad ? "auf diesem iPad" : /iPhone/.test(navigator.userAgent) ? "auf diesem iPhone" : "auf diesem Gerät";
+    const size = bytes ? `${(bytes / 1048576).toLocaleString("de-DE", { maximumFractionDigits: bytes < 10485760 ? 1 : 0 })} MB ` : "Gespeichert ";
+    note.textContent = `${size}${place}, nirgends sonst.`;
+  }
+
+  const selectFolder = radioGroup($("folder-tabs"), (value) => {
+    folderFilter = value;
+    renderArchive();
+  });
+  $("archive-search").addEventListener("input", renderArchive);
+  $("archive-search").addEventListener("keydown", (event) => { if (event.key === "Enter") event.target.blur(); });
+
+  let menuEntry = null;
+  $("scan-menu").addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button || !menuEntry) return;
+    popups.close(true);
+    if (button.dataset.action === "rename") askFor("name", menuEntry);
+    if (button.dataset.action === "folder") askFor("folder", menuEntry);
+    if (button.dataset.action === "remove") removeScan(menuEntry);
+  });
+
+  /** Kleines Fenster für Namen und Ordner. */
+  let asked = null; // { kind, entry }
+  function askFor(kind, entry) {
+    asked = { kind, entry };
+    const isFolder = kind === "folder";
+    $("ask-input").inputMode = "text";
+    $("ask-title").textContent = isFolder ? "Ordner" : "Umbenennen";
+    $("ask-label").textContent = isFolder ? "Neuer Ordner" : "Name";
+    $("ask-input").placeholder = isFolder ? "Neuer Ordner" : "";
+    $("ask-input").value = isFolder ? "" : entry.name;
+    const choices = $("ask-folders");
+    choices.textContent = "";
+    choices.hidden = !isFolder || foldersInUse().length === 0;
+    for (const folder of isFolder ? ["", ...foldersInUse()] : []) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "choice";
+      button.setAttribute("role", "radio");
+      button.setAttribute("aria-checked", String(entry.folder === folder));
+      button.innerHTML = '<span></span><svg class="icon"><use href="#icon-check"/></svg>';
+      button.querySelector("span").textContent = folder || "Kein Ordner";
+      button.addEventListener("click", () => finishAsking(folder));
+      choices.append(button);
+    }
+    $("ask-dialog").showModal();
+    if (!isFolder) $("ask-input").select();
+  }
+
+  /** Fragt nach der Breite eines Blatts in Millimetern. null = abgebrochen oder unsinnig. */
+  function askForWidth(current) {
+    return new Promise((resolve) => {
+      asked = { kind: "width", resolve };
+      $("ask-title").textContent = "Breite in Millimetern";
+      $("ask-label").textContent = "Breite in Millimetern";
+      $("ask-input").placeholder = "zum Beispiel 120";
+      $("ask-input").value = current ? current.toLocaleString("de-DE") : "";
+      $("ask-input").inputMode = "decimal";
+      $("ask-folders").hidden = true;
+      $("ask-dialog").showModal();
+      $("ask-input").select();
+      $("ask-dialog").addEventListener("close", () => resolve(null), { once: true });
+    });
+  }
+
+  async function finishAsking(value) {
+    const { kind, entry, resolve } = asked;
+    if (kind === "width") {
+      const width = Number(value.replace(",", ".").replace(/[^\d.]/g, ""));
+      if (width >= 10 && width <= 1200) resolve(Math.round(width * 10) / 10);
+      $("ask-dialog").close();
+      return;
+    }
+    $("ask-dialog").close();
+    if (kind === "name") {
+      if (!value) return;
+      entry.name = value;
+      if (entry === scan) showName();
+    } else entry.folder = value;
+    await saveEntry(entry);
+    renderStack();
+  }
+
+  /** Ändert nur Angaben wie Name oder Ordner, auch wenn der Scan gerade nicht geladen ist. */
+  async function saveEntry(entry) {
+    if (!Store.isAvailable()) return;
+    if (entry.pages) { saver.schedule(entry); return; }
+    try {
+      const record = (await Store.scans()).find((other) => other.id === entry.id);
+      if (record) await Store.putScan({ ...record, name: entry.name, folder: entry.folder, exported: entry.exported, deleted: Boolean(entry.deleted) });
+    } catch (error) {
+      console.error(error);
+      showToast("Die Änderung ließ sich nicht speichern.");
+    }
+  }
+
+  $("ask-form").addEventListener("submit", (event) => { event.preventDefault(); finishAsking($("ask-input").value.trim()); });
+  $("ask-save").addEventListener("click", () => finishAsking($("ask-input").value.trim()));
+  $("ask-cancel").addEventListener("click", () => $("ask-dialog").close());
+
+  async function removeScan(entry) {
+    // Der offene Scan bleibt im Arbeitsspeicher, bis das Löschen endgültig ist.
+    entry.deleted = true;
+    if (entry === scan) {
+      scan = createScan(entry);
+      scan.name = freshName();
+      bindScan();
+    }
+    renderStack();
+    const timeout = setTimeout(() => forget(entry), 7000);
+    showToast(`"${entry.name}" gelöscht.`, "Rückgängig", () => {
+      clearTimeout(timeout);
+      entry.deleted = false;
+      entry.savedAs = "";
+      saveEntry(entry);
+      renderStack();
+      pump();
+    });
+    if (!entry.pages) await saveEntry(entry);
+    else if (Store.isAvailable()) Store.markDeleted(entry.id).catch((error) => console.warn(error));
+  }
+
+  function forget(entry) {
+    library = library.filter((other) => other !== entry);
+    if (entry.pages) for (const page of entry.pages) {
+      if (page.thumbnail) URL.revokeObjectURL(page.thumbnail);
+      tiles.delete(page.id);
+    }
+    const cover = covers.get(entry.id);
+    if (cover) URL.revokeObjectURL(cover.url);
+    covers.delete(entry.id);
+    if (Store.isAvailable()) Store.clear(entry.id).then(() => { if (view === "archive") showUsage(); }).catch((error) => console.warn(error));
+  }
+
+  function markExported() {
+    scan.exported = Date.now() + 1000; // kurz danach fällige Speicherläufe zählen nicht als Änderung
+    saver.schedule(scan);
+  }
+
+  /** Löscht nach der gewählten Frist nur Scans, die unverändert als PDF gesichert sind. */
+  const EXPIRY = { 0: "Nie", 30: "Nach 30 Tagen", 90: "Nach 90 Tagen", 365: "Nach 1 Jahr" };
+  $("archive-expiry").innerHTML = Object.entries(EXPIRY).map(([days, label]) => `<option value="${days}">${label}</option>`).join("");
+  $("archive-expiry").value = EXPIRY[SETTINGS.read("frist")] ? SETTINGS.read("frist") : "0";
+  $("archive-expiry").addEventListener("change", (event) => SETTINGS.write("frist", event.target.value));
+
+  /** Gleicht die Liste mit der Datenbank ab, auch wenn ein zweites Fenster etwas geändert hat. */
+  async function syncLibrary(atStart = false) {
+    const days = atStart ? Number(SETTINGS.read("frist")) || 0 : 0;
+    const records = new Map((await Store.scans()).map((record) => [record.id, record]));
+    for (const [id, record] of records) {
+      const expired = days > 0 && isExported(record) && record.changed < Date.now() - days * 86400000;
+      if (atStart && (record.deleted || !record.count || expired)) {
+        Store.clear(id).catch((error) => console.warn(error));
+        records.delete(id);
+        continue;
+      }
+      const known = library.find((entry) => entry.id === id);
+      if (known && (known.pages || known.deleted)) continue;
+      if (record.deleted || !record.count) {
+        records.delete(id);
+        continue;
+      }
+      const cover = known && known.changed === record.changed && known.cover ? known.cover
+        : record.cover ? new Blob([record.cover], { type: "image/jpeg" }) : null;
+      if (known) Object.assign(known, record, { cover });
+      else library.push({ ...createScan(), ...record, pages: null, stored: true, cover });
+    }
+    library = library.filter((entry) => entry.pages || entry.deleted || records.has(entry.id));
+  }
+
+  async function startLibrary() {
+    if (!(await Store.connect())) {
+      if (view === "archive") showUsage();
+      return;
+    }
+    try {
+      await syncLibrary(true);
+    } catch (error) {
+      console.error(error);
+      showToast("Die Ablage ließ sich nicht lesen.");
+    }
+    if (scan.pages.length) saver.schedule(scan);
+    // War zuletzt ein Scan offen, geht es dort weiter.
+    let last = null;
+    try { last = JSON.parse(openLastTime || "null"); } catch (error) { /* unlesbar, dann eben die Startseite */ }
+    const entry = Array.isArray(last) && Date.now() - last[1] < 12 * 3600000 && library.find((other) => other.id === last[0]);
+    if (entry && view === "home" && scan.pages.length === 0) await openScan(entry, true);
+    if (view !== "scan") renderStack();
+  }
+
+  /** Ein Scan darf nur in einem Fenster offen sein, sonst überschreiben sich die Änderungen. */
+  let unlock = null;
+  function claim(id) {
+    if (!navigator.locks || !Store.isAvailable()) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      navigator.locks.request(`autodocscanner-${id}`, { ifAvailable: true }, (lock) => {
+        if (!lock) { resolve(false); return undefined; }
+        return new Promise((free) => {
+          resolve(true);
+          if (unlock) unlock();
+          unlock = free;
+        });
+      }).catch(() => resolve(true));
+    });
+  }
+
+  $("home-button").addEventListener("click", () => { if (view !== "home") goHome(); });
+  $("archive-button").addEventListener("click", () => goTo("archive"));
+
+  function addFiles(fileList) {
+    const files = Array.from(fileList);
+    const images = files.filter((file) => file.type.startsWith("image/") || /\.(jpe?g|png|heic|heif|webp|gif|bmp|tiff?|avif)$/i.test(file.name));
+    const skipped = files.length - images.length;
+    if (skipped > 0) showToast(skipped === 1 ? "1 Datei ist kein Bild und wurde übersprungen." : `${skipped} Dateien sind keine Bilder und wurden übersprungen.`);
+    if (images.length === 0) return;
+    if (view !== "scan") beginScan();
+    if (!scan.pages.some(isOpen)) scan.total = 0;
+    scan.total += images.length;
+    for (const file of images) scan.pages.push(createPage(file, newId()));
+    renderStack();
+    pump();
+  }
+
+  /* ---------- 7.3 Verarbeitungsschlange ----------
+   * Es läuft immer nur ein Auftrag. So bleibt der Speicherbedarf auch bei
+   * sehr vielen Fotos konstant. Änderungen an sichtbaren Kacheln gehen vor.
+   * ------------------------------------------------ */
+
+  let pumping = false;
+  const isDirty = (page) => isUsable(page) && (page.proofStale || page.shownVersion !== page.version);
+  /** Zuerst der sichtbare Scan, danach weggelegte Scans, die noch nicht fertig erkannt sind. */
+  const loadedScans = () => [scan, ...library.filter((other) => other !== scan && other.pages && !other.deleted)];
+
+  function nextTask() {
+    for (const { pages } of loadedScans()) {
+      const dirty = pages.find(isDirty);
+      if (dirty) return { page: dirty, run: () => refreshPage(dirty) };
+      const waiting = pages.find((page) => page.status === "waiting");
+      if (waiting) return { page: waiting, run: () => processPage(waiting) };
+    }
+    return null;
+  }
+
+  async function pump() {
+    if (pumping || exporting) return;
+    pumping = true;
+    try {
+      for (let task = nextTask(); task && !exporting; task = nextTask()) {
+        const { page } = task;
+        const wasWaiting = page.status === "waiting";
+        if (wasWaiting) {
+          page.status = "working";
+          updateTile(page);
+          renderSummary();
+        }
+        await guarded(page, task.run);
+        saver.schedule(page.scan);
+        if (wasWaiting) renderSummary();
+        if (page.scan !== scan && !page.scan.pages.some((other) => isOpen(other) || isDirty(other))) saver.release(page.scan);
+      }
+    } finally {
+      pumping = false;
+      renderSummary();
+      if (!scan.pages.some(isOpen) && !problems.report()) reportWarnings();
+      for (const resolve of idleWaiters.splice(0)) resolve();
+    }
+  }
+
+  const idleWaiters = [];
+  const whenIdle = () => (pumping ? new Promise((resolve) => idleWaiters.push(resolve)) : Promise.resolve());
+
+  async function guarded(page, task) {
+    try {
+      await task();
+    } catch (error) {
+      console.error(error);
+      page.status = "error";
+      page.error = error && error.message ? error.message : "Unbekannter Fehler";
+      updateTile(page);
+    }
+  }
+
+  const PART_MISSING = "Am Bildrand ist Text abgeschnitten";
+  const BLURRY = "Foto ist unscharf";
+  const SHORT_WARNING = { [PART_MISSING]: "Text fehlt", [BLURRY]: "Unscharf" };
+
+  /** Was am Foto selbst nicht stimmt. Das kann kein Zuschnitt beheben, nur ein neues Foto. */
+  function photoWarnings(photo) {
+    const warnings = [];
+    if (photo && photo.missingText > MISSING_ABOVE) warnings.push(PART_MISSING);
+    if (photo && photo.sharpness !== null && photo.sharpness < BLURRY_BELOW) warnings.push(BLURRY);
+    return warnings;
+  }
+
+  /** Eine Sammelmeldung nach dem Einlesen statt einer Meldung je Foto. */
+  function reportWarnings() {
+    const fresh = scan.pages.filter((page) => page.warnings.length > 0 && !page.warned);
+    if ($("camera").open) return; // kommt, sobald die Kamera zu ist
+    if (view !== "scan" || fresh.length === 0) return;
+    for (const page of fresh) page.warned = true;
+    const count = (text) => fresh.filter((page) => page.warnings.includes(text)).length;
+    const cut = count(PART_MISSING), blurry = count(BLURRY);
+    const parts = [];
+    if (cut > 0) parts.push(cut === 1 ? "Bei 1 Seite ist Text abgeschnitten." : `Bei ${cut} Seiten ist Text abgeschnitten.`);
+    if (blurry > 0) parts.push(blurry === 1 ? "1 Foto ist unscharf." : `${blurry} Fotos sind unscharf.`);
+    // Ein eben ersetztes Foto taugt auch nicht: Der Weg zurück zum alten bleibt offen.
+    if (fresh.length === 1 && fresh[0].undoSwap) {
+      showToast(`Neues Foto: ${fresh[0].warnings.map((text) => SHORT_WARNING[text]).join(", ")}.`, "Altes Foto zurück", fresh[0].undoSwap);
+      return;
+    }
+    showToast(`${parts.join(" ")} Am besten neu aufnehmen.`, "Ansehen", () => editor.startRound("warned"));
+  }
+
+  const UNCUT_NOTES = {
+    several: "Mehrere Blätter, nicht geschnitten",
+    unsure: "Kein eindeutiges Blatt, nicht geschnitten",
+    none: "Kein Blatt gefunden, nicht geschnitten"
+  };
+
+  async function processPage(page) {
+    const owner = page.scan;
+    const flattened = owner.flatten;
+    const source = await Images.readPixels(await photoOf(page), PROOF_SOURCE_SIDE);
+    const { detection, proofs } = await Engine.run("scan", { ...source, spread: owner.spread, flatten: flattened, dpi: PROOF_DPI });
+    const targets = [page];
+    if (proofs.length > 1 && owner.pages.includes(page)) {
+      // Doppelseite: Die rechte Buchseite wird als eigene Seite dahinter eingefügt.
+      const second = createPage(page.file, page.photoId, owner);
+      second.status = "working";
+      second.first = false; // bis zum Ergebnis gehört sie noch nicht in die Ablage
+      owner.pages.splice(owner.pages.indexOf(page) + 1, 0, second);
+      targets.push(second);
+    }
+    const pictures = [];
+    for (const { plan, pixels } of proofs) pictures.push(await Images.toJpeg(pixels, plan.width, plan.height, 0.93));
+    for (let i = 0; i < targets.length; i++) {
+      const target = targets[i];
+      const { corners, bend, plan, kind } = proofs[i];
+      target.first = true;
+      target.corners = corners;
+      target.bend = bend;
+      target.kind = kind;
+      target.spreadIndex = proofs.length > 1 ? i : -1;
+      target.suggestions = (detection.suggestions && detection.suggestions[i]) || [];
+      target.sheets = detection.sheets || [];
+      target.turn = 0;
+      target.warnings = photoWarnings(proofs[i].photo);
+      target.plan = plan;
+      target.note = detection.found ? "" : UNCUT_NOTES[detection.reason] || "";
+      target.proof = pictures[i];
+      target.status = detection.found && detection.confidence >= 0.7 ? "done" : "review";
+    }
+    // Während der Erkennung umgeschaltet: Die Vorschau wird gleich noch einmal berechnet.
+    if (flattened !== owner.flatten) for (const target of targets) touch(target, true);
+    if (targets.length > 1 && owner === scan) renderStack();
+    for (const target of targets) await refreshThumbnail(target);
+  }
+
+  /** Setzt den nächsten Vorschlag ein. Nach dem letzten kommt wieder der erste Rahmen. */
+  function swapSuggestion(page) {
+    if (!page.suggestions.length) return;
+    if (page.turn === 0) page.before = { status: page.status, note: page.note };
+    const [next, ...later] = page.suggestions;
+    page.suggestions = [...later, page.corners];
+    page.corners = next;
+    page.turn = (page.turn + 1) % (page.suggestions.length + 1);
+    page.status = page.turn ? "done" : page.before.status;
+    page.note = page.turn ? "" : page.before.note;
+    page.adjusted = true;
+    touch(page, true);
+    renderStack();
+  }
+
+  const takeSheetsLabel = (page) => (page.sheets.length === 2 ? "Beide Blätter nehmen" : `Alle ${page.sheets.length} Blätter nehmen`);
+
+  /** Macht aus einem Foto mit mehreren Blättern eine Seite je Blatt. */
+  function takeSheets(page) {
+    const index = scan.pages.indexOf(page);
+    if (index < 0 || !page.sheets.length) return;
+    const before = {};
+    for (const key of ["corners", "sheets", "suggestions", "turn", "status", "note", "adjusted"]) before[key] = page[key];
+    const [first, ...others] = page.sheets;
+    const added = others.map((corners) => Object.assign(createPage(page.file, page.photoId, page.scan), {
+      corners, status: "done", adjusted: true, rotation: page.rotation, look: page.look, flatten: page.flatten
+    }));
+    Object.assign(page, { corners: first, sheets: [], suggestions: [], turn: 0, status: "done", note: "", adjusted: true });
+    scan.pages.splice(index + 1, 0, ...added);
+    for (const target of [page, ...added]) touch(target, true);
+    renderStack();
+    showToast(`${added.length + 1} Seiten aus einem Foto.`, "Rückgängig", () => {
+      Object.assign(page, before);
+      scan.pages = scan.pages.filter((other) => !added.includes(other));
+      touch(page, true);
+      renderStack();
+    });
+  }
+
+  /* Foto ersetzen: Das neue Foto kommt genau an die Stelle des alten. */
+
+  let swapping = null; // { page, done }
+
+  function askForPhoto(page, done) {
+    swapping = { page, done };
+    $("swap-input").click();
+  }
+
+  $("swap-input").addEventListener("change", (event) => {
+    const [file] = event.target.files;
+    event.target.value = "";
+    if (!file || !swapping) return;
+    const { page, done } = swapping;
+    swapping = null;
+    if (!scan.pages.includes(page)) return;
+    if (done) done();
+    replacePhoto(page, file);
+  });
+
+  /** Stammen mehrere Seiten aus dem alten Foto (Doppelseite), ersetzt das neue sie alle. */
+  function replacePhoto(page, file) {
+    const old = scan.pages.map((other, index) => ({ page: other, index })).filter((entry) => entry.page.photoId === page.photoId);
+    const fresh = createPage(file, newId());
+    fresh.look = page.look;
+    fresh.flatten = page.flatten;
+    if (!scan.pages.some(isOpen)) scan.total = 0;
+    scan.total++;
+    const { index } = old[0];
+    scan.pages = scan.pages.filter((other) => other.photoId !== page.photoId);
+    scan.pages.splice(index, 0, fresh);
+    renderStack();
+    pump();
+    fresh.undoSwap = () => {
+      // Das neue Foto kann inzwischen selbst mehrere Seiten ergeben haben.
+      if (scan.pages.some((other) => other.photoId === fresh.photoId && isOpen(other))) scan.total--;
+      scan.pages = scan.pages.filter((other) => other.photoId !== fresh.photoId);
+      for (const entry of old) scan.pages.splice(Math.min(entry.index, scan.pages.length), 0, entry.page);
+      view = "scan";
+      renderStack();
+      pump();
+    };
+    showToast(old.length === 1 ? `Foto von Seite ${index + 1} ersetzt.` : `Foto von ${old.length} Seiten ersetzt.`, "Rückgängig", fresh.undoSwap);
+  }
+
+  async function refreshPage(page) {
+    if (page.proofStale) {
+      page.proofStale = false;
+      const source = await Images.readPixels(await photoOf(page), PROOF_SOURCE_SIDE);
+      const result = await Engine.run("proof", {
+        ...source, corners: page.corners, rotation: page.rotation, format: page.format,
+        dpi: PROOF_DPI, flatten: flattenOf(page), shape: page.size === "auto" ? undefined : shapeOf(page.size)
+      });
+      page.kind = result.kind;
+      page.plan = result.plan;
+      page.bend = result.bend;
+      page.proof = await Images.toJpeg(result.pixels, result.plan.width, result.plan.height, 0.93);
+    }
+    await refreshThumbnail(page);
+  }
+
+  async function refreshThumbnail(page) {
+    const version = page.version;
+    const source = await Images.readPixels(page.proof, 640);
+    const result = await Engine.run("look", { ...source, look: { ...lookOf(page) } });
+    const blob = await Images.toJpeg(result.pixels, result.width, result.height, 0.86);
+    if (page.thumbnail) URL.revokeObjectURL(page.thumbnail);
+    page.picture = blob;
+    page.thumbnail = URL.createObjectURL(blob);
+    page.shownVersion = version;
+    updateTile(page);
+  }
+
+  function touch(page, geometryChanged) {
+    page.version++;
+    if (geometryChanged) page.proofStale = true;
+    saver.schedule(page.scan);
+    pump();
+  }
+
+  /* ---------- 7.4 Kacheln ---------- */
+
+  const tiles = new Map();
+
+  const BRACKETS = '<span class="brackets" aria-hidden="true" hidden><i></i><i></i><i></i><i></i></span>';
+
+  function createTile(page) {
+    const item = document.createElement("li");
+    item.className = "tile";
+    item.innerHTML = `
+      <button class="tile-open" type="button"><img class="paper" alt="" draggable="false" hidden><span class="placeholder paper"></span>${BRACKETS}<span class="pick" aria-hidden="true"><svg class="icon small"><use href="#icon-check"/></svg></span></button>
+      <div class="tile-info"><span class="tile-label"><span class="tile-number"></span><span class="tile-state"></span></span>
+        <button class="dots" type="button" aria-haspopup="true" aria-expanded="false"><i></i><i></i><i></i></button></div>`;
+    item.querySelector(".tile-open").addEventListener("click", () => {
+      if (selected) toggleSelected(page);
+      else if (page.status === "error") problems.show([page]);
+      else if (page.status === "review") editor.startRound("unsure", page);
+      else if (isUsable(page)) editor.open(page);
+    });
+    item.querySelector(".dots").addEventListener("click", (event) => openPageMenu(page, event.currentTarget));
+    tiles.set(page.id, item);
+    return item;
+  }
+
+  /** Was unter der Seite steht, wenn sie Aufmerksamkeit braucht. */
+  function flagOf(page) {
+    if (page.status === "error") return "Nicht lesbar";
+    if (page.status === "review") return "Bitte prüfen";
+    if (page.status === "done" && !page.checked && page.warnings.length) return page.warnings.map((text) => SHORT_WARNING[text]).join(", ");
+    return "";
+  }
+
+  function describe(page) {
+    const notes = [];
+    if (page.status === "waiting") notes.push("wartet");
+    if (page.status === "working") notes.push("wird erkannt");
+    if (flagOf(page)) notes.push(flagOf(page));
+    if (page.note) notes.push(page.note);
+    if (page.spreadIndex >= 0) notes.push(page.spreadIndex === 0 ? "linke Buchseite" : "rechte Buchseite");
+    if (page.bend) notes.push("glattgezogen");
+    if (page.look) notes.push(MODES.find((mode) => mode.id === page.look.mode).name);
+    return notes.join(", ");
+  }
+
+  function updateTile(page) {
+    const item = tiles.get(page.id);
+    const index = scan.pages.indexOf(page);
+    if (!item || index < 0) return;
+    const number = index + 1;
+    const flag = flagOf(page);
+    item.classList.toggle("flagged", Boolean(flag));
+    item.classList.toggle("working", page.status === "working");
+    item.querySelector(".tile-number").textContent = number;
+    item.querySelector(".tile-state").textContent = flag;
+    item.querySelector(".brackets").hidden = !flag;
+
+    const image = item.querySelector("img");
+    image.hidden = !page.thumbnail;
+    if (page.thumbnail && image.src !== page.thumbnail) image.src = page.thumbnail;
+    item.querySelector(".placeholder").hidden = Boolean(page.thumbnail);
+
+    const open = item.querySelector(".tile-open");
+    const chosen = Boolean(selected && selected.has(page));
+    item.classList.toggle("chosen", chosen);
+    if (selected) open.setAttribute("aria-pressed", String(chosen));
+    else open.removeAttribute("aria-pressed");
+    open.disabled = !selected && !isUsable(page) && page.status !== "error";
+    open.setAttribute("aria-label", [`Seite ${number}`, describe(page)].filter(Boolean).join(", "));
+    item.querySelector(".dots").setAttribute("aria-label", `Weitere Aktionen für Seite ${number}`);
+  }
+
+  /* Menü mit den drei Punkten, eines für alle Seiten. */
+
+  let menuPage = null;
+  const menuItem = (action) => $("page-menu").querySelector(`[data-action="${action}"]`);
+
+  function openPageMenu(page, anchor) {
+    menuPage = page;
+    const index = scan.pages.indexOf(page);
+    menuItem("left").disabled = index === 0;
+    menuItem("right").disabled = index === scan.pages.length - 1;
+    menuItem("rotate").disabled = !isUsable(page);
+    // Den Vorschlag gibt es nur, wo die Erkennung unsicher war.
+    const suggestion = menuItem("suggestion");
+    suggestion.hidden = !(isUsable(page) && page.suggestions.length && (page.status === "review" || page.turn));
+    suggestion.textContent = page.turn > 0 && page.turn === page.suggestions.length ? "Zurück zum ersten Rahmen"
+      : page.turn ? "Nächster Vorschlag" : "Vorschlag einsetzen";
+    menuItem("sheets").hidden = !page.sheets.length;
+    if (page.sheets.length) menuItem("sheets").textContent = takeSheetsLabel(page);
+    menuItem("replace").disabled = isOpen(page);
+    popups.toggle($("page-menu"), anchor);
+  }
+
+  $("page-menu").addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    const page = menuPage;
+    if (!button || button.disabled || !page) return;
+    popups.close(true);
+    const { action } = button.dataset;
+    if (action === "suggestion") swapSuggestion(page);
+    if (action === "sheets") takeSheets(page);
+    if (action === "replace") askForPhoto(page);
+    if (action === "left") movePage(page, -1);
+    if (action === "right") movePage(page, 1);
+    if (action === "rotate") rotatePage(page);
+    if (action === "delete") deletePages([page]);
+    if (action === "select") startSelecting(page);
+  });
+
+  function renderStack() {
+    const grid = $("grid");
+    if (scan.pages.length === 0 && view === "scan") view = "home";
+    $("empty").hidden = view !== "home";
+    $("archive").hidden = view !== "archive";
+    grid.hidden = view !== "scan";
+    if (view === "home") renderHome();
+    if (view === "archive") renderArchive();
+    scan.pages.forEach((page, index) => {
+      const item = tiles.get(page.id) || createTile(page);
+      if (grid.children[index] !== item) grid.insertBefore(item, grid.children[index] || null);
+    });
+    while (grid.children.length > scan.pages.length) grid.lastElementChild.remove();
+    for (const page of scan.pages) updateTile(page);
+    saver.schedule(scan);
+    rememberOpen();
+    renderSummary();
+  }
+
+  function renderSummary() {
+    const usable = scan.pages.filter(isUsable).length;
+    const review = scan.pages.filter((page) => page.status === "review").length;
+    const open = scan.pages.filter((page) => page.status === "waiting" || page.status === "working").length;
+    let text = "";
+    if (scan.pages.length > 0) {
+      text = scan.pages.length === 1 ? "1 Seite" : `${scan.pages.length} Seiten`;
+      if (review > 0) text += `, davon ${review} bitte prüfen`;
+      else if (open === 0 && usable === scan.pages.length) text += ", alles bereit";
+    }
+    $("summary").textContent = text;
+    $("export-button").disabled = usable === 0 || open > 0;
+    $("text-button").disabled = usable === 0 || open > 0;
+    $("unify-area").hidden = !scan.pages.some((page) => page.look);
+    $("topbar").classList.toggle("start", view === "home");
+    $("topbar").classList.toggle("in-archive", view === "archive");
+    $("home-button").setAttribute("aria-label", view === "home" ? "Startseite" : "Zur Startseite");
+    $("bottombar").hidden = view !== "scan" || open > 0;
+    $("export-button").hidden = open > 0;
+    $("text-button").hidden = open > 0;
+    // Bei einer einzelnen Seite genügt der Hinweis an der Seite selbst.
+    $("check-button").hidden = open > 0 || review < 2;
+    $("check-button").textContent = `${review} prüfen`;
+    $("progress-count").hidden = open === 0;
+
+    $("progress").hidden = view !== "scan" || open === 0;
+    if (open > 0) {
+      const total = Math.max(scan.total, open);
+      const finished = total - open;
+      $("progress-label").textContent = "Seiten werden erkannt";
+      $("progress-count").textContent = `${finished} von ${total} ${total === 1 ? "Seite" : "Seiten"}`;
+      setBar("progress", finished / total);
+    }
+    renderSelection();
+  }
+
+  function setBar(prefix, fraction) {
+    $(`${prefix}-bar`).style.transform = `scaleX(${fraction})`;
+    $(`${prefix}-track`).setAttribute("aria-valuenow", String(Math.round(fraction * 100)));
+  }
+
+  function movePage(page, step) {
+    const from = scan.pages.indexOf(page);
+    const to = from + step;
+    if (from < 0 || to < 0 || to >= scan.pages.length) return;
+    scan.pages.splice(from, 1);
+    scan.pages.splice(to, 0, page);
+    renderStack();
+    const item = tiles.get(page.id);
+    item.scrollIntoView({ block: "nearest" });
+    item.querySelector(".dots").focus({ preventScroll: true });
+  }
+
+  /** Ein fest gewähltes Format dreht sich mit, sonst würde die Seite gestaucht. */
+  const turnedFormat = (format) => (format === "portrait" ? "landscape" : format === "landscape" ? "portrait" : "auto");
+
+  function rotatePage(page) {
+    page.adjusted = true;
+    page.rotation = (page.rotation + 1) % 4;
+    page.format = turnedFormat(page.format);
+    touch(page, true);
+  }
+
+  /** Löscht Seiten. "Rückgängig" setzt sie wieder an ihre alten Plätze. */
+  function deletePages(list) {
+    const removed = scan.pages.map((page, index) => ({ page, index })).filter(({ page }) => list.includes(page));
+    if (removed.length === 0) return;
+    scan.total -= removed.filter(({ page }) => isOpen(page)).length;
+    scan.pages = scan.pages.filter((page) => !list.includes(page));
+    renderStack();
+    showToast(removed.length === 1 ? `Seite ${removed[0].index + 1} gelöscht.` : `${removed.length} Seiten gelöscht.`, "Rückgängig", () => {
+      const open = removed.filter(({ page }) => isOpen(page)).length;
+      if (open && !scan.pages.some(isOpen)) scan.total = 0;
+      scan.total += open;
+      for (const { page, index } of removed) scan.pages.splice(Math.min(index, scan.pages.length), 0, page);
+      view = "scan";
+      renderStack();
+      pump();
+    });
+  }
+
+  /* ---------- 7.6b Mehrere Seiten auswählen und mit dem Finger sortieren ---------- */
+
+  let selected = null; // Menge gewählter Seiten oder null
+
+  function startSelecting(page) {
+    popups.close();
+    selected = new Set(page ? [page] : []);
+    renderStack();
+    if (!SETTINGS.read("tipp-ziehen")) {
+      SETTINGS.write("tipp-ziehen", "1");
+      showToast("Seiten gedrückt halten und ziehen, um sie zu verschieben.");
+    }
+  }
+
+  function stopSelecting() {
+    if (!selected) return;
+    selected = null;
+    renderStack();
+  }
+
+  function toggleSelected(page) {
+    if (selected.has(page)) selected.delete(page);
+    else selected.add(page);
+    updateTile(page);
+    renderSelection();
+  }
+
+  const chosenPages = () => scan.pages.filter((page) => selected && selected.has(page));
+
+  function renderSelection() {
+    if (selected) for (const page of [...selected]) if (!scan.pages.includes(page)) selected.delete(page);
+    const active = Boolean(selected) && view === "scan";
+    const count = active ? selected.size : 0;
+    $("topbar").classList.toggle("selecting", active);
+    $("grid").classList.toggle("selecting", active);
+    $("select-tools").hidden = !active;
+    if (!active) return;
+    $("bottombar").hidden = true;
+    $("progress").hidden = true;
+    $("select-count").textContent = count === 0 ? "Seiten auswählen" : `${count} ausgewählt`;
+    $("select-all").textContent = count === scan.pages.length ? "Keine" : "Alle";
+    const chosen = chosenPages();
+    $("select-rotate").disabled = !chosen.some(isUsable);
+    $("select-delete").disabled = count === 0;
+    $("select-first").disabled = count === 0 || chosen.every((page, i) => scan.pages[i] === page);
+    $("select-last").disabled = count === 0 || chosen.every((page, i) => scan.pages[scan.pages.length - count + i] === page);
+  }
+
+  /** Setzt die Seiten in ihrer Reihenfolge vor die Seite before, ohne before ans Ende. */
+  function movePages(list, before) {
+    const old = scan.pages;
+    const moving = old.filter((page) => list.includes(page));
+    const rest = old.filter((page) => !list.includes(page));
+    let anchor = before;
+    // Zeigt die Lücke auf eine der bewegten Seiten, gilt die nächste, die liegen bleibt.
+    while (anchor && list.includes(anchor)) anchor = old[old.indexOf(anchor) + 1] || null;
+    rest.splice(anchor ? rest.indexOf(anchor) : rest.length, 0, ...moving);
+    if (rest.every((page, i) => page === old[i])) return;
+    scan.pages = rest;
+    renderStack();
+    showToast(moving.length === 1 ? `Verschoben auf Platz ${rest.indexOf(moving[0]) + 1}.` : `${moving.length} Seiten verschoben.`, "Rückgängig", () => {
+      // Inzwischen neue Seiten bleiben, wo sie sind: am Ende.
+      const now = scan.pages;
+      scan.pages = [...old.filter((page) => now.includes(page)), ...now.filter((page) => !old.includes(page))];
+      renderStack();
+    });
+  }
+
+  $("select-button").addEventListener("click", () => startSelecting());
+  $("select-done").addEventListener("click", stopSelecting);
+  $("select-all").addEventListener("click", () => {
+    selected = new Set(selected.size === scan.pages.length ? [] : scan.pages);
+    renderStack();
+  });
+  $("select-rotate").addEventListener("click", () => { for (const page of chosenPages().filter(isUsable)) rotatePage(page); });
+  $("select-first").addEventListener("click", () => movePages(chosenPages(), scan.pages[0]));
+  $("select-last").addEventListener("click", () => movePages(chosenPages(), null));
+  $("select-delete").addEventListener("click", () => {
+    const list = chosenPages();
+    selected = null;
+    deletePages(list);
+  });
+
+  /* Ziehen: Finger kurz halten, mit der Maus oder dem Trackpad sofort. */
+  (() => {
+    const HOLD = 320;      // Millisekunden, bis sich eine Seite löst
+    const SLOP = 9;        // so weit darf der Finger dabei wackeln
+    const grid = $("grid");
+    const area = $("stack-area");
+    const ghost = $("drag-ghost");
+    const marker = $("drag-marker");
+    let press = null;      // { page, id, x, y, timer, mouse }
+    let drag = null;       // { list, before, x, y, moved }
+    let frame = 0;
+    let blockClick = false;
+
+    const pageAt = (target) => {
+      const item = target.closest && target.closest(".tile");
+      return item ? scan.pages.find((page) => tiles.get(page.id) === item) : null;
+    };
+
+    function cancelPress() {
+      if (press) clearTimeout(press.timer);
+      press = null;
+    }
+
+    function lift() {
+      const { page, x, y } = press;
+      const list = selected && selected.has(page) ? chosenPages() : [page];
+      drag = { list, before: undefined, x, y, startX: x, startY: y, moved: false, id: press.id, page };
+      cancelPress();
+      popups.close();
+      blockClick = true;
+      try { grid.setPointerCapture(drag.id); } catch (error) { /* Finger ist schon weg */ }
+      const image = tiles.get(page.id).querySelector("img");
+      const box = tiles.get(page.id).querySelector(".tile-open").getBoundingClientRect();
+      ghost.style.width = `${Math.min(150, box.width * 0.62)}px`;
+      ghost.querySelector("img").src = image.src || "";
+      ghost.querySelector("img").hidden = !image.src;
+      ghost.querySelector("span").textContent = list.length;
+      ghost.querySelector("span").hidden = list.length < 2;
+      ghost.hidden = false;
+      for (const one of list) tiles.get(one.id).classList.add("lifted");
+      follow();
+    }
+
+    /** Welche Lücke ist dem Finger am nächsten? */
+    function findGap() {
+      const boxes = scan.pages.map((page) => ({ page, box: tiles.get(page.id).getBoundingClientRect() }));
+      // Kacheln stehen in Zeilen auf gemeinsamer Unterkante.
+      const rows = [];
+      for (const entry of boxes) {
+        const row = rows[rows.length - 1];
+        if (row && Math.abs(row.bottom - entry.box.bottom) < 4) row.entries.push(entry);
+        else rows.push({ bottom: entry.box.bottom, entries: [entry] });
+      }
+      const row = rows.find((one) => drag.y < one.bottom + 14) || rows[rows.length - 1];
+      let k = row.entries.findIndex(({ box }) => drag.x < box.left + box.width / 2);
+      const next = k < 0 ? null : row.entries[k];
+      if (k < 0) k = row.entries.length;
+      const index = scan.pages.indexOf(row.entries[0].page) + k;
+      drag.before = scan.pages[index] || null;
+      const gap = parseFloat(getComputedStyle(grid).columnGap) || 30;
+      const x = next ? next.box.left - gap / 2 : row.entries[row.entries.length - 1].box.right + gap / 2;
+      const top = Math.min(...row.entries.map(({ box }) => box.top));
+      marker.style.left = `${x - 1.5}px`;
+      marker.style.top = `${top}px`;
+      marker.style.height = `${row.bottom - top - 44}px`;
+      marker.hidden = false;
+    }
+
+    function follow() {
+      frame = 0;
+      if (!drag) return;
+      const box = area.getBoundingClientRect();
+      const reach = 90;
+      const push = drag.y < box.top + reach ? (drag.y - box.top - reach) / reach : drag.y > box.bottom - reach ? (drag.y - box.bottom + reach) / reach : 0;
+      if (push && drag.moved) area.scrollTop += Math.max(-1.6, Math.min(1.6, push)) * 14;
+      ghost.style.transform = `translate(${drag.x}px, ${drag.y}px) translate(-50%, -78%)`;
+      if (drag.moved) findGap();
+      frame = requestAnimationFrame(follow);
+    }
+
+    function drop(commit) {
+      const { list, before, moved, page } = drag;
+      drag = null;
+      cancelAnimationFrame(frame);
+      ghost.hidden = true;
+      marker.hidden = true;
+      for (const item of tiles.values()) item.classList.remove("lifted");
+      setTimeout(() => { blockClick = false; }, 60);
+      if (!commit) return;
+      if (moved && before !== undefined) movePages(list, before);
+      else if (!moved && !selected) startSelecting(page); // nur gehalten: auswählen
+    }
+
+    grid.addEventListener("pointerdown", (event) => {
+      if (drag || press || event.button > 0 || view !== "scan") return;
+      if (event.target.closest(".dots")) return;
+      const page = pageAt(event.target);
+      if (!page) return;
+      const mouse = event.pointerType === "mouse";
+      press = { page, id: event.pointerId, x: event.clientX, y: event.clientY, mouse, timer: setTimeout(() => { if (press) lift(); }, mouse ? 600 : HOLD) };
+    });
+    window.addEventListener("pointermove", (event) => {
+      if (press && event.pointerId === press.id) {
+        if (Math.hypot(event.clientX - press.x, event.clientY - press.y) < SLOP) return;
+        if (!press.mouse) { cancelPress(); return; } // der Finger scrollt
+        lift();
+      }
+      if (!drag || event.pointerId !== drag.id) return;
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+      if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) > SLOP) drag.moved = true;
+    });
+    window.addEventListener("pointerup", (event) => {
+      if (press && event.pointerId === press.id) cancelPress();
+      if (drag && event.pointerId === drag.id) drop(true);
+    });
+    window.addEventListener("pointercancel", (event) => {
+      if (press && event.pointerId === press.id) cancelPress();
+      if (drag && event.pointerId === drag.id) drop(false);
+    });
+    window.addEventListener("blur", () => { cancelPress(); if (drag) drop(false); });
+    window.addEventListener("keydown", (event) => { if (event.key === "Escape" && drag) drop(false); });
+    // Solange eine Seite am Finger hängt, darf der Stapel nicht mitscrollen.
+    grid.addEventListener("touchmove", (event) => { if (drag) event.preventDefault(); }, { passive: false });
+    grid.addEventListener("contextmenu", (event) => { if (press || drag || blockClick) event.preventDefault(); });
+    grid.addEventListener("dragstart", (event) => event.preventDefault());
+    grid.addEventListener("click", (event) => {
+      if (!blockClick) return;
+      blockClick = false;
+      event.stopPropagation();
+      event.preventDefault();
+    }, true);
+  })();
+
+  /* ---------- Fotos, die sich nicht öffnen lassen ---------- */
+
+  const problems = (() => {
+    const dialog = $("error-dialog");
+    let affected = [];
+
+    function show(list) {
+      affected = list;
+      const numbers = list.map((page) => scan.pages.indexOf(page) + 1);
+      const one = list.length === 1;
+      const names = one ? numbers[0] : `${numbers.slice(0, -1).join(", ")} und ${numbers[numbers.length - 1]}`;
+      const verb = list.some((page) => page.proof) ? "bearbeiten" : "öffnen";
+      $("error-title").textContent = one ? "Ein Foto fehlt" : `${list.length} Fotos fehlen`;
+      $("error-text").textContent = `Foto ${names} ${one ? "ließ" : "ließen"} sich nicht ${verb}.` +
+        (scan.pages.some(isUsable) ? " Die anderen Seiten sind fertig." : "");
+      $("error-replace").textContent = one ? "Anderes Foto" : "Andere Fotos";
+      dialog.showModal();
+    }
+
+    /** Meldet neue Fehler einmal, wenn alle Fotos durch sind. */
+    function report() {
+      const fresh = scan.pages.filter((page) => page.status === "error" && !page.reported);
+      if (view !== "scan" || fresh.length === 0 || document.querySelector("dialog[open]")) return false;
+      for (const page of fresh) page.reported = true;
+      show(fresh);
+      return true;
+    }
+
+    $("error-skip").addEventListener("click", () => {
+      dialog.close();
+      scan.pages = scan.pages.filter((page) => !affected.includes(page));
+      renderStack();
+      reportWarnings();
+    });
+    $("error-replace").addEventListener("click", () => $("replace-input").click());
+    $("replace-input").addEventListener("change", (event) => {
+      const files = Array.from(event.target.files);
+      event.target.value = "";
+      if (files.length === 0) return;
+      dialog.close();
+      // Die neuen Fotos kommen an die Stelle der fehlenden, überzählige ans Ende.
+      if (!scan.pages.some(isOpen)) scan.total = 0;
+      for (const page of affected) {
+        if (files.length === 0) break;
+        const index = scan.pages.indexOf(page);
+        if (index < 0) continue;
+        scan.pages.splice(index, 1, createPage(files.shift(), newId()));
+        scan.total++;
+      }
+      renderStack();
+      if (files.length) addFiles(files);
+      pump();
+    });
+    return { show, report };
+  })();
+
+  /* ---------- 7.5 Wiederverwendbare Bedienelemente ---------- */
+
+  /** Gruppe aus Schaltflächen, die sich wie Radioknöpfe verhält. */
+  function radioGroup(container, onChange) {
+    const buttons = () => Array.from(container.querySelectorAll('[role="radio"]'));
+    const select = (value) => {
+      for (const button of buttons()) {
+        const active = button.dataset.value === value;
+        button.setAttribute("aria-checked", String(active));
+        button.tabIndex = active ? 0 : -1;
+      }
+    };
+    container.addEventListener("click", (event) => {
+      const button = event.target.closest('[role="radio"]');
+      if (!button) return;
+      select(button.dataset.value);
+      onChange(button.dataset.value);
+    });
+    container.addEventListener("keydown", (event) => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const list = buttons();
+      const next = list[(list.indexOf(document.activeElement) + step + list.length) % list.length];
+      next.focus();
+      next.click();
+    });
+    return select;
+  }
+
+  function fillModes(container) {
+    container.innerHTML = MODES.map((mode) =>
+      `<button type="button" role="radio" data-value="${mode.id}"><span>${mode.name}</span></button>`).join("");
+  }
+
+  /** Verbindet Modus und Regler einer Bedienleiste mit einem Einstellungsobjekt. */
+  function lookControls(prefix, onChange) {
+    fillModes($(`${prefix}-modes`));
+    let look = null;
+    const selectMode = radioGroup($(`${prefix}-modes`), (value) => {
+      look.mode = value;
+      onChange();
+    });
+    const show = (name) => {
+      const value = look[name];
+      const input = $(`${prefix}-${name}`);
+      input.value = value;
+      // Der farbige Teil der Linie reicht von der Mitte bis zum Griff.
+      input.style.setProperty("--from", `${50 + Math.min(0, value) / 2}%`);
+      input.style.setProperty("--to", `${50 + Math.max(0, value) / 2}%`);
+      $(`${prefix}-${name}-value`).textContent = value > 0 ? `+${value}` : String(value);
+    };
+    for (const name of ["brightness", "contrast"]) {
+      const input = $(`${prefix}-${name}`);
+      input.addEventListener("input", () => {
+        // Kleine Rastung in der Mitte, damit sich die Null mit dem Finger treffen lässt.
+        const raw = Number(input.value);
+        look[name] = Math.abs(raw) <= 3 ? 0 : raw;
+        show(name);
+        onChange();
+      });
+      input.addEventListener("dblclick", () => {
+        look[name] = 0;
+        show(name);
+        onChange();
+      });
+    }
+    // Schatten und Spiegelungen abschwächen: voreingestellt an.
+    const soften = $(`${prefix}-soften`);
+    soften.addEventListener("click", () => {
+      look.soften = !look.soften;
+      soften.setAttribute("aria-checked", String(look.soften));
+      onChange();
+    });
+    return (target) => {
+      look = target;
+      selectMode(look.mode);
+      soften.setAttribute("aria-checked", String(look.soften));
+      show("brightness");
+      show("contrast");
+    };
+  }
+
+  /* ---------- 7.6 Stapel-Voreinstellung ---------- */
+
+  const bindBatchLook = lookControls("batch", () => {
+    for (const page of scan.pages) {
+      if (!page.look) page.version++;
+    }
+    saver.schedule(scan);
+    pump();
+  });
+  bindBatchLook(scan.look);
+
+  $("unify-button").addEventListener("click", () => {
+    const previous = scan.pages.filter((page) => page.look).map((page) => [page, page.look]);
+    for (const [page] of previous) {
+      page.look = null;
+      page.version++;
+    }
+    renderStack();
+    pump();
+    showToast("Voreinstellung gilt jetzt für alle Seiten.", "Rückgängig", () => {
+      for (const [page, look] of previous) {
+        page.look = look;
+        page.version++;
+      }
+      renderStack();
+      pump();
+    });
+  });
+
+  /* ---------- Glattziehen ---------- */
+
+  $("flatten-switch").addEventListener("click", () => {
+    scan.flatten = !scan.flatten;
+    $("flatten-switch").setAttribute("aria-checked", String(scan.flatten));
+    // Gilt sofort für alle Seiten ohne eigene Einstellung.
+    for (const page of scan.pages) if (isUsable(page) && page.flatten === null) touch(page, true);
+    renderStack();
+  });
+
+  /* ---------- Doppelseite ---------- */
+
+  $("spread-switch").addEventListener("click", () => {
+    scan.spread = !scan.spread;
+    $("spread-switch").setAttribute("aria-checked", String(scan.spread));
+    const candidates = scan.pages.filter((page) => !page.adjusted && page.status !== "waiting");
+    if (candidates.length === 0) return;
+    showToast(scan.spread ? "Neue Fotos werden als Doppelseite gescannt." : "Neue Fotos werden als Einzelseite gescannt.",
+      "Auch vorhandene", rescanUntouched);
+  });
+
+  /** Erkennt alle nicht von Hand geänderten Fotos mit der neuen Einstellung noch einmal. */
+  function rescanUntouched() {
+    const adjusted = new Set(scan.pages.filter((page) => page.adjusted).map((page) => page.photoId));
+    const seen = new Set();
+    scan.pages = scan.pages.flatMap((page) => {
+      if (adjusted.has(page.photoId) || page.status === "waiting" || page.status === "working") return [page];
+      if (seen.has(page.photoId)) return [];
+      seen.add(page.photoId);
+      const fresh = createPage(page.file, page.photoId);
+      fresh.look = page.look;
+      return [fresh];
+    });
+    scan.total = scan.pages.filter(isOpen).length;
+    renderStack();
+    pump();
+  }
+
+  /* ---------- 7.7 Feinjustierung ---------- */
+
+  const editor = (() => {
+    const dialog = $("editor");
+    const stage = $("stage");
+    const photo = $("stage-photo");
+    const loupe = $("loupe");
+    const handles = Array.from(stage.querySelectorAll(".handle"));
+    const FULL_FRAME = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }];
+    const LOUPE_SIZE = 152;
+    const LOUPE_ZOOM = 3.2;
+
+    let page = null;
+    let draft = null;
+    let ready = false;
+    let session = 0;
+    let frame = { left: 0, top: 0, width: 1, height: 1 };
+    let drag = null;
+    let previewBusy = false;
+    let previewWanted = false;
+
+    const bindLook = lookControls("editor", () => requestPreview());
+    const selectFormat = radioGroup($("editor-format"), (value) => {
+      draft.format = value;
+      requestPreview();
+    });
+
+    const sizeSelect = $("editor-size");
+    sizeSelect.append(new Option("", "auto"), ...SIZES.map((size) => new Option(size.name, size.id)), new Option("", "own"));
+
+    /** Zeigt die Auswahl. Bei "Automatisch" steht dabei, was erkannt wurde. */
+    function showSize() {
+      const found = sizeNamed(page.kind);
+      sizeSelect.options[0].text = found ? `Automatisch, ${found.name}` : "Automatisch";
+      const own = typeof draft.size === "number";
+      sizeSelect.options[sizeSelect.options.length - 1].text = own ? `${draft.size.toLocaleString("de-DE")} mm breit` : "Eigene Breite";
+      sizeSelect.value = own ? "own" : draft.size;
+    }
+
+    sizeSelect.addEventListener("change", async () => {
+      if (sizeSelect.value !== "own") draft.size = sizeSelect.value;
+      else {
+        const mySession = session;
+        const width = await askForWidth(typeof draft.size === "number" ? draft.size : null);
+        if (mySession !== session) return;
+        if (width) draft.size = width;
+      }
+      showSize();
+      requestPreview();
+    });
+
+    /* Prüfrunde: erst die unsicheren Seiten, auf Wunsch danach die sicheren. */
+
+    let round = null; // { kind, pages }
+
+    const ROUND_PAGES = {
+      unsure: () => scan.pages.filter((p) => p.status === "review"),
+      sure: () => scan.pages.filter((p) => p.status === "done" && !p.checked),
+      warned: () => scan.pages.filter((p) => isUsable(p) && p.warnings.length > 0),
+      all: () => scan.pages.filter(isUsable)
+    };
+
+    /** first: Seite, bei der die Runde beginnt. Die davor kommen am Ende dran. */
+    function startRound(kind, first) {
+      let list = ROUND_PAGES[kind]();
+      if (list.length === 0) return;
+      const start = Math.max(0, list.indexOf(first));
+      list = [...list.slice(start), ...list.slice(0, start)];
+      round = { kind, pages: list };
+      open(list[0]);
+    }
+
+    function finishRound() {
+      const { kind } = round;
+      close();
+      const rest = ROUND_PAGES.sure().length;
+      if (kind === "unsure" && rest > 0) {
+        showToast("Alle unsicheren Seiten sind geprüft.", rest === 1 ? "Auch die andere ansehen" : `Auch die ${rest} anderen ansehen`,
+          () => startRound("sure"));
+      } else showToast("Alle Seiten sind geprüft.");
+    }
+
+    async function open(target) {
+      const mySession = ++session;
+      page = target;
+      ready = false;
+      draft = {
+        corners: page.corners.map((c) => ({ ...c })),
+        rotation: page.rotation,
+        format: page.format,
+        size: page.size,
+        look: { ...lookOf(page) },
+        flatten: flattenOf(page),
+        suggestions: page.suggestions.map((corners) => corners.map((c) => ({ ...c })))
+      };
+      $("editor-suggestion").hidden = !draft.suggestions.length;
+      const index = scan.pages.indexOf(page);
+      const last = !nextPage();
+      $("editor-title").textContent = !round ? `${index + 1} von ${scan.pages.length}`
+        : round.pages.length === 1 ? "Prüfen" : `Prüfen ${round.pages.indexOf(page) + 1} von ${round.pages.length}`;
+      // In der Prüfrunde bestätigt der Knopf die Seite und öffnet gleich die nächste.
+      $("editor-next").hidden = !round || last;
+      $("editor-apply").hidden = Boolean(round && !last);
+      $("editor-forward").hidden = Boolean(round) || last;
+      $("editor-cancel").setAttribute("aria-label", round ? "Prüfen beenden" : "Abbrechen");
+      popups.close();
+      const remarks = [page.note, ...page.warnings].filter(Boolean);
+      setRemark(remarks.join(". "));
+      // Der passende Ausweg steht gleich beim Hinweis.
+      $("editor-remedy").hidden = !page.sheets.length && !page.warnings.length;
+      $("editor-remedy").textContent = page.sheets.length ? takeSheetsLabel(page) : "Foto ersetzen";
+      bindLook(draft.look);
+      selectFormat(draft.format);
+      showSize();
+      $("editor-flatten").setAttribute("aria-checked", String(draft.flatten));
+      $("stage-loading").hidden = false;
+      $("editor-flatten-state").textContent = "";
+      Images.dispose($("editor-preview"));
+      setControls(false);
+      if (!dialog.open) dialog.showModal();
+      try {
+        await Images.toCanvas(await photoOf(page), EDITOR_SIDE, photo);
+        if (mySession !== session) return;
+        dialog.classList.toggle("wide-photo", photo.width > photo.height);
+        const { width, height } = photo;
+        const pixels = photo.getContext("2d").getImageData(0, 0, width, height).data.buffer;
+        await Engine.run("openEditor", { pixels, width, height });
+        if (mySession !== session) return;
+        ready = true;
+        setControls(true);
+        $("stage-loading").hidden = true;
+        layout();
+        requestPreview();
+      } catch (error) {
+        if (mySession !== session) return;
+        console.error(error);
+        close();
+        showToast("Das Originalfoto konnte nicht geöffnet werden.");
+      }
+    }
+
+    function setRemark(text) {
+      $("editor-remark").hidden = !text;
+      $("editor-remark").textContent = text;
+    }
+
+    function setControls(enabled) {
+      for (const id of ["editor-apply", "editor-next", "editor-forward", "editor-adjust", "editor-detect", "editor-full", "editor-remedy", "editor-suggestion", "editor-rotate", "editor-flatten", "editor-soften", "editor-size", "editor-narrow", "editor-widen"]) $(id).disabled = !enabled;
+    }
+
+    function nextPage() {
+      if (round) return round.pages.slice(round.pages.indexOf(page) + 1).find((p) => scan.pages.includes(p) && isUsable(p)) || null;
+      return scan.pages.slice(scan.pages.indexOf(page) + 1).find(isUsable) || null;
+    }
+
+    function close() {
+      session++;
+      popups.close();
+      round = null;
+      ready = false;
+      drag = null;
+      loupe.hidden = true;
+      Images.dispose(photo);
+      Engine.run("closeEditor");
+      if (dialog.open) dialog.close();
+    }
+
+    function apply() {
+      const geometryChanged = draft.flatten !== flattenOf(page) || draft.rotation !== page.rotation || draft.format !== page.format || draft.size !== page.size ||
+        draft.corners.some((c, i) => c.x !== page.corners[i].x || c.y !== page.corners[i].y);
+      page.corners = draft.corners;
+      page.suggestions = draft.suggestions;
+      page.sheets = [];
+      page.turn = 0;
+      page.rotation = draft.rotation;
+      page.format = draft.format;
+      // Wer eine Größe von Hand wählt, will sie auch im PDF.
+      if (draft.size !== page.size && draft.size !== "auto") scan.sized = true;
+      page.size = draft.size;
+      if (!sameLook(draft.look, lookOf(page))) page.look = sameLook(draft.look, scan.look) ? null : draft.look;
+      page.flatten = draft.flatten === scan.flatten ? null : draft.flatten;
+      page.status = "done"; // Die Ecken wurden vom Menschen bestätigt.
+      page.note = "";
+      page.adjusted = true;
+      page.checked = true;
+      touch(page, geometryChanged);
+      renderStack();
+    }
+
+    /* Anzeige */
+
+    function layout() {
+      if (!ready) return;
+      // Liegt eine Ecke am Bildrand, bleibt Platz, damit der Finger sie greifen kann.
+      const nearBorder = draft.corners.some((c) => Math.min(c.x, c.y, 1 - c.x, 1 - c.y) < 0.04);
+      const padding = nearBorder ? 34 : 0;
+      const availableWidth = stage.clientWidth - padding * 2;
+      const availableHeight = stage.clientHeight - padding * 2;
+      const scale = Math.min(availableWidth / photo.width, availableHeight / photo.height);
+      frame.width = photo.width * scale;
+      frame.height = photo.height * scale;
+      const besideTools = stage.clientWidth < window.innerWidth * 0.9;
+      frame.left = besideTools && !nearBorder ? 0 : (stage.clientWidth - frame.width) / 2;
+      frame.top = (stage.clientHeight - frame.height) / 2;
+      photo.style.left = `${frame.left}px`;
+      photo.style.top = `${frame.top}px`;
+      photo.style.width = `${frame.width}px`;
+      photo.style.height = `${frame.height}px`;
+      drawOverlay();
+    }
+
+    const toStage = (c) => ({ x: frame.left + c.x * frame.width, y: frame.top + c.y * frame.height });
+
+    function drawOverlay() {
+      const points = draft.corners.map(toStage);
+      const quad = `M${points.map((p) => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join("L")}Z`;
+      const { left, top, width, height } = frame;
+      $("overlay-outside").setAttribute("d", `M${left} ${top}h${width}v${height}h${-width}Z${quad}`);
+      $("overlay-edge").setAttribute("d", quad);
+      // Gestrichelt nur, wo die Erkennung unsicher war, sonst stört es beim Zuschneiden.
+      const other = draft.suggestions.length && page.status === "review" ? draft.suggestions[0].map(toStage) : [];
+      $("overlay-suggestion").setAttribute("d", other.length
+        ? `M${other.map((p) => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join("L")}Z` : "");
+      handles.forEach((handle, i) => {
+        handle.style.left = `${points[i].x}px`;
+        handle.style.top = `${points[i].y}px`;
+      });
+    }
+
+    function drawLoupe(index) {
+      const corner = draft.corners[index];
+      const position = toStage(corner);
+      const size = loupe.width;
+      const sourceSize = (LOUPE_SIZE / LOUPE_ZOOM) * (photo.width / frame.width);
+      const cx = corner.x * photo.width;
+      const cy = corner.y * photo.height;
+      const context = loupe.getContext("2d");
+      const styles = getComputedStyle(document.documentElement);
+      context.fillStyle = styles.getPropertyValue("--ground");
+      context.fillRect(0, 0, size, size);
+      context.drawImage(photo, cx - sourceSize / 2, cy - sourceSize / 2, sourceSize, sourceSize, 0, 0, size, size);
+
+      // Angrenzende Kanten einzeichnen, sie treffen sich in der Mitte.
+      const scale = size / sourceSize;
+      const project = (c) => [(c.x * photo.width - cx) * scale + size / 2, (c.y * photo.height - cy) * scale + size / 2];
+      const before = project(draft.corners[(index + 3) % 4]);
+      const after = project(draft.corners[(index + 1) % 4]);
+      context.strokeStyle = styles.getPropertyValue("--accent");
+      context.lineWidth = 5;
+      context.lineJoin = "round";
+      context.beginPath();
+      context.moveTo(before[0], before[1]);
+      context.lineTo(size / 2, size / 2);
+      context.lineTo(after[0], after[1]);
+      context.stroke();
+
+      // Lupe neben den Finger setzen, nie darunter und nie außerhalb der Bühne.
+      const gap = 62;
+      const above = position.y - gap - LOUPE_SIZE;
+      let left = position.x - LOUPE_SIZE / 2;
+      let top = above;
+      if (above < 8) {
+        top = position.y - LOUPE_SIZE / 2;
+        left = position.x < stage.clientWidth / 2 ? position.x + gap : position.x - gap - LOUPE_SIZE;
+      }
+      loupe.style.left = `${Math.max(8, Math.min(stage.clientWidth - LOUPE_SIZE - 8, left))}px`;
+      loupe.style.top = `${Math.max(8, Math.min(stage.clientHeight - LOUPE_SIZE - 8, top))}px`;
+      loupe.hidden = false;
+    }
+
+    /* Live-Vorschau: Es rechnet immer nur ein Auftrag, danach der jeweils neueste Stand. */
+
+    async function requestPreview() {
+      previewWanted = true;
+      if (previewBusy || !ready) return;
+      previewBusy = true;
+      const mySession = session;
+      try {
+        while (previewWanted && mySession === session) {
+          previewWanted = false;
+          const result = await Engine.run("editorPreview", {
+            corners: draft.corners.map((c) => ({ ...c })),
+            rotation: draft.rotation,
+            format: draft.format,
+            dpi: drag ? 56 : 84,
+            look: { ...draft.look },
+            shape: shapeOf(draft.size === "auto" ? page.kind : draft.size),
+            flatten: draft.flatten && !drag // beim Ziehen zählt das Tempo
+          });
+          if (result && mySession === session) {
+            Images.draw($("editor-preview"), result.pixels, result.plan.width, result.plan.height);
+            if (!draft.flatten) $("editor-flatten-state").textContent = "";
+            else if (!drag) $("editor-flatten-state").textContent = result.bent ? "Wölbung erkannt" : "Seite ist schon flach";
+          }
+        }
+      } catch (error) {
+        console.error(error);
+      } finally {
+        previewBusy = false;
+        if (previewWanted && ready) requestPreview();
+      }
+    }
+
+    /* Ziehen der Eckpunkte */
+
+    /** Verhindert überkreuzte oder eingedrückte Vierecke. */
+    function isConvex(corners) {
+      for (let i = 0; i < 4; i++) {
+        const a = corners[i], b = corners[(i + 1) % 4], c = corners[(i + 2) % 4];
+        const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+        if (cross <= 0.0015) return false;
+      }
+      return true;
+    }
+
+    function moveCorner(index, x, y) {
+      const next = draft.corners.map((c) => ({ ...c }));
+      next[index] = { x: Math.max(0, Math.min(1, x)), y: Math.max(0, Math.min(1, y)) };
+      if (!isConvex(next)) return;
+      draft.corners = next;
+      drawOverlay();
+      requestPreview();
+    }
+
+    stage.addEventListener("pointerdown", (event) => {
+      if (!ready || drag) return;
+      const bounds = stage.getBoundingClientRect();
+      const x = event.clientX - bounds.left;
+      const y = event.clientY - bounds.top;
+      let best = -1;
+      let bestDistance = 80;
+      draft.corners.forEach((corner, i) => {
+        const p = toStage(corner);
+        const distance = Math.hypot(p.x - x, p.y - y);
+        if (distance < bestDistance) { bestDistance = distance; best = i; }
+      });
+      if (best < 0) return;
+      event.preventDefault();
+      const p = toStage(draft.corners[best]);
+      // Der Abstand zum Finger bleibt erhalten, die Ecke springt nicht.
+      drag = { index: best, pointer: event.pointerId, dx: p.x - x, dy: p.y - y };
+      stage.setPointerCapture(event.pointerId);
+      handles[best].classList.add("active");
+      drawLoupe(best);
+    });
+
+    stage.addEventListener("pointermove", (event) => {
+      if (!drag || event.pointerId !== drag.pointer) return;
+      const bounds = stage.getBoundingClientRect();
+      const x = event.clientX - bounds.left + drag.dx;
+      const y = event.clientY - bounds.top + drag.dy;
+      moveCorner(drag.index, (x - frame.left) / frame.width, (y - frame.top) / frame.height);
+      drawLoupe(drag.index);
+    });
+
+    const endDrag = (event) => {
+      if (!drag || event.pointerId !== drag.pointer) return;
+      handles[drag.index].classList.remove("active");
+      drag = null;
+      loupe.hidden = true;
+      layout();
+      requestPreview();
+    };
+    stage.addEventListener("pointerup", endDrag);
+    stage.addEventListener("pointercancel", endDrag);
+    // Ältere iPadOS-Versionen scrollen sonst trotz touch-action.
+    stage.addEventListener("touchmove", (event) => event.preventDefault(), { passive: false });
+
+    handles.forEach((handle, index) => {
+      handle.addEventListener("keydown", (event) => {
+        const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+        if (!direction || !ready) return;
+        event.preventDefault();
+        const step = event.shiftKey ? 10 : 1;
+        const corner = draft.corners[index];
+        moveCorner(index, corner.x + (direction[0] * step) / frame.width, corner.y + (direction[1] * step) / frame.height);
+        drawLoupe(index);
+      });
+      handle.addEventListener("blur", () => { if (!drag) loupe.hidden = true; });
+    });
+
+    /* Schaltflächen */
+
+    $("editor-cancel").addEventListener("click", close);
+    dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
+    $("editor-apply").addEventListener("click", () => {
+      apply();
+      if (round) finishRound();
+      else close();
+    });
+    for (const id of ["editor-next", "editor-forward"]) {
+      $(id).addEventListener("click", () => {
+        const next = nextPage();
+        apply();
+        if (next) open(next);
+        else close();
+      });
+    }
+    $("editor-remedy").addEventListener("click", () => {
+      const target = page;
+      // Die Prüfrunde geht danach mit der nächsten Seite weiter.
+      const leave = () => {
+        const next = round && nextPage();
+        if (next) open(next);
+        else close();
+      };
+      if (target.sheets.length) {
+        leave();
+        takeSheets(target);
+      } else askForPhoto(target, leave);
+    });
+    $("editor-adjust").addEventListener("click", (event) => popups.toggle($("editor-panel"), event.currentTarget));
+    /** Schiebt alle vier Seiten gleich weit nach außen (positiv) oder innen. Seiten am Bildrand bleiben dort. */
+    function shiftSides(direction) {
+      const { width, height } = photo;
+      const points = draft.corners.map((c) => ({ x: c.x * width, y: c.y * height }));
+      const middle = { x: points.reduce((sum, p) => sum + p.x, 0) / 4, y: points.reduce((sum, p) => sum + p.y, 0) / 4 };
+      const distance = direction * 0.008 * Math.hypot(points[2].x - points[0].x, points[2].y - points[0].y);
+      const atBorder = (a, b) => (a.x < 0.002 && b.x < 0.002) || (a.y < 0.002 && b.y < 0.002) ||
+        (a.x > 0.998 && b.x > 0.998) || (a.y > 0.998 && b.y > 0.998);
+      const lines = points.map((p, i) => {
+        const q = points[(i + 1) % 4], dx = q.x - p.x, dy = q.y - p.y, length = Math.hypot(dx, dy) || 1;
+        let nx = dy / length, ny = -dx / length;
+        if ((middle.x - p.x) * nx + (middle.y - p.y) * ny > 0) { nx = -nx; ny = -ny; }
+        const step = direction > 0 && atBorder(draft.corners[i], draft.corners[(i + 1) % 4]) ? 0 : distance;
+        return { x: p.x + nx * step, y: p.y + ny * step, dx, dy };
+      });
+      const corners = lines.map((line, i) => {
+        const before = lines[(i + 3) % 4];
+        const cross = before.dx * line.dy - before.dy * line.dx;
+        if (Math.abs(cross) < 1e-6) return draft.corners[i];
+        const t = ((line.x - before.x) * line.dy - (line.y - before.y) * line.dx) / cross;
+        const keep = (v) => Math.min(1, Math.max(0, v));
+        return { x: keep((before.x + before.dx * t) / width), y: keep((before.y + before.dy * t) / height) };
+      });
+      if (!isConvex(corners)) return;
+      draft.corners = corners;
+      layout();
+      requestPreview();
+    }
+
+    $("editor-narrow").addEventListener("click", () => shiftSides(-1));
+    $("editor-widen").addEventListener("click", () => shiftSides(1));
+    $("editor-full").addEventListener("click", () => {
+      draft.corners = FULL_FRAME.map((c) => ({ ...c }));
+      layout();
+      requestPreview();
+    });
+    $("editor-suggestion").addEventListener("click", () => {
+      if (!draft.suggestions.length) return;
+      const [next, ...later] = draft.suggestions;
+      draft.suggestions = [...later, draft.corners];
+      draft.corners = next;
+      layout();
+      requestPreview();
+    });
+    $("editor-detect").addEventListener("click", async () => {
+      const mySession = session;
+      $("editor-detect").disabled = true;
+      try {
+        const result = await Engine.run("editorDetect", { spread: page.spreadIndex >= 0 });
+        if (mySession !== session || !result) return;
+        if (!result.found) {
+          setRemark(result.reason === "several" ? "Mehrere Blätter, bitte Ecken ziehen" : "Kein Blatt erkannt, bitte Ecken ziehen");
+          return;
+        }
+        draft.corners = result.pages[Math.min(Math.max(0, page.spreadIndex), result.pages.length - 1)];
+        setRemark("");
+        layout();
+        requestPreview();
+      } finally {
+        if (mySession === session) $("editor-detect").disabled = false;
+      }
+    });
+    $("editor-rotate").addEventListener("click", () => {
+      draft.rotation = (draft.rotation + 1) % 4;
+      draft.format = turnedFormat(draft.format);
+      selectFormat(draft.format);
+      requestPreview();
+    });
+    $("editor-flatten").addEventListener("click", () => {
+      draft.flatten = !draft.flatten;
+      $("editor-flatten").setAttribute("aria-checked", String(draft.flatten));
+      requestPreview();
+    });
+    new ResizeObserver(layout).observe(stage);
+
+    return { open: (target) => { round = null; return open(target); }, startRound };
+  })();
+
+  $("check-button").addEventListener("click", () => editor.startRound("unsure"));
+
+  /* ---------- 7.8 PDF-Export ---------- */
+
+  const exporter = (() => {
+    const dialog = $("export-dialog");
+    let aborted = false;
+    let result = null; // { blob, name, url }
+
+    const selectQuality = radioGroup($("export-quality"), (value) => { quality = value; });
+
+    function showStep(step) {
+      $("export-form").hidden = step !== "form";
+      $("export-running").hidden = step !== "running";
+      $("export-done").hidden = step !== "done";
+      $("export-cover").hidden = step === "done" || !$("export-cover").getAttribute("src");
+      $("export-check").hidden = step !== "form";
+      $("export-dog").hidden = step !== "done";
+      dialog.classList.remove("viewing");
+    }
+
+    function cleanName(raw) {
+      const tidy = (text) => text.replace(/\.pdf\s*$/i, "").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-").replace(/^[.\s]+|\s+$/g, "");
+      return `${tidy(raw) || tidy(nameOfScan()) || dayName(scan.created)}.pdf`;
+    }
+
+    function formatSize(bytes) {
+      const megabytes = bytes / 1048576;
+      if (megabytes >= 1) return `${megabytes.toLocaleString("de-DE", { maximumFractionDigits: 1 })} MB`;
+      return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    }
+
+    function open() {
+      if (exporting) {
+        showToast("Der vorherige Export wird noch beendet. Bitte gleich noch einmal tippen.");
+        return;
+      }
+      const failed = scan.pages.filter((page) => page.status === "error").length;
+      const review = scan.pages.filter((page) => page.status === "review").length;
+      const messages = [];
+      if (failed > 0) messages.push(failed === 1 ? "1 fehlerhafte Seite wird ausgelassen." : `${failed} fehlerhafte Seiten werden ausgelassen.`);
+      if (review > 0) messages.push(review === 1 ? "Bei 1 Seite war die Erkennung unsicher." : `Bei ${review} Seiten war die Erkennung unsicher.`);
+      const cut = scan.pages.filter((page) => isUsable(page) && !page.checked && page.warnings.includes(PART_MISSING)).length;
+      const blurry = scan.pages.filter((page) => isUsable(page) && !page.checked && page.warnings.includes(BLURRY)).length;
+      if (cut > 0) messages.push(cut === 1 ? "Bei 1 Seite ist Text abgeschnitten." : `Bei ${cut} Seiten ist Text abgeschnitten.`);
+      if (blurry > 0) messages.push(blurry === 1 ? "1 Foto ist unscharf." : `${blurry} Fotos sind unscharf.`);
+      $("export-warning").hidden = messages.length === 0;
+      $("export-warning").textContent = messages.join(" ");
+      showSized();
+      $("export-check").textContent = review > 0 ? "Unsichere prüfen" : "Seiten ansehen";
+      $("export-check").classList.toggle("accent", review > 0);
+      $("export-cover").src = scan.pages.find(isUsable).thumbnail;
+      $("export-name").value = nameOfScan();
+      selectQuality(quality);
+      showStep("form");
+      dialog.showModal();
+    }
+
+    /** Der Schalter "Originalgröße" und darunter, was wie groß wird. */
+    function showSized() {
+      $("export-sized").setAttribute("aria-checked", String(Boolean(scan.sized)));
+      const counts = new Map();
+      for (const page of scan.pages.filter(isUsable)) {
+        const size = sizeOf(page);
+        const name = !size ? "ganzseitig" : typeof size === "number" ? `${size.toLocaleString("de-DE")} mm breit` : sizeNamed(size).name;
+        counts.set(name, (counts.get(name) || 0) + 1);
+      }
+      $("export-sizes").hidden = !scan.sized;
+      $("export-sizes").textContent = `${[...counts].map(([name, count]) => `${count} × ${name}`).join(", ")}. Ändern beim Zuschneiden.`;
+    }
+
+    $("export-sized").addEventListener("click", () => {
+      scan.sized = !scan.sized;
+      saver.schedule(scan);
+      showSized();
+    });
+
+    async function renderPage(page, settings) {
+      const look = { ...lookOf(page) };
+      const packed = look.mode === "bw";
+      const source = await Images.readPixels(await photoOf(page), 8192);
+      const output = await Engine.run("render", {
+        ...source, corners: page.corners, rotation: page.rotation, format: page.format,
+        dpi: packed ? settings.bitDpi : settings.dpi, look, packed, bend: page.bend, shape: shapeOf(sizeOf(page))
+      });
+      const { width, height, landscape, isA4 } = output.plan;
+      const data = packed
+        ? new Blob([await PdfWriter.deflate(new Uint8Array(output.bits))])
+        : await Images.toJpeg(output.pixels, width, height, settings.jpeg);
+      const real = page.scan.sized ? millimetres(sizeOf(page), width / height) : null;
+      return { kind: packed ? "bits" : "jpeg", data, width, height, landscape, isA4, real };
+    }
+
+    async function start() {
+      const name = cleanName($("export-name").value);
+      setName(name.replace(/\.pdf$/, ""));
+      const settings = QUALITIES[quality];
+      aborted = false;
+      exporting = true;
+      showStep("running");
+      progress(0, 1, "Wird vorbereitet");
+      try {
+        await whenIdle();
+        const selection = scan.pages.filter(isUsable);
+        const rendered = [];
+        for (let i = 0; i < selection.length; i++) {
+          progress(i, selection.length, `Seite ${i + 1} von ${selection.length}`);
+          try {
+            rendered.push(await renderPage(selection[i], settings));
+          } catch (error) {
+            console.error(error);
+            const reason = error && error.message ? ` ${error.message}` : "";
+            throw new Error(`Seite ${scan.pages.indexOf(selection[i]) + 1} konnte nicht erstellt werden.${reason}`);
+          }
+          if (aborted) return;
+        }
+        progress(1, 1, "Datei wird geschrieben");
+        const blob = PdfWriter.build(rendered, name.replace(/\.pdf$/, ""));
+        finish(blob, name, rendered.length, true);
+      } catch (error) {
+        $("export-warning").hidden = false;
+        $("export-warning").textContent = error.message;
+        showStep("form");
+      } finally {
+        exporting = false;
+        pump();
+      }
+    }
+
+    function progress(done, total, label) {
+      $("export-label").textContent = label;
+      setBar("export", done / total);
+    }
+
+    /** Zeigt das fertige PDF zum Teilen, Laden und Ansehen und startet den Download. */
+    function finish(blob, name, count, isScan = false) {
+      release();
+      result = { blob, name, url: URL.createObjectURL(blob) };
+      $("export-result").textContent = `${name}\n${count === 1 ? "1 Seite" : `${count} Seiten`}, ${formatSize(blob.size)}`;
+      $("export-download").href = result.url;
+      $("export-download").download = name;
+      $("export-open").href = result.url;
+      $("export-share").hidden = !canShare();
+      $("export-download").hidden = IN_PREVIEW;
+      $("export-pages").hidden = true;
+      $("export-pages").textContent = "";
+      hint(IN_PREVIEW ? "In dieser Vorschau lässt sich nichts speichern, nur ansehen." : "");
+      // Der erste mögliche Weg ist der gefüllte Knopf.
+      const ways = [$("export-share"), $("export-download"), $("export-open")];
+      const first = ways.find((way) => !way.hidden);
+      for (const way of ways) {
+        way.classList.toggle("button", way === first);
+        way.classList.toggle("text-button", way !== first);
+      }
+      showStep("done");
+      if (!dialog.open) dialog.showModal();
+      if (!IN_PREVIEW) {
+        $("export-download").click();
+        if (isScan) markExported();
+      }
+    }
+
+    function hint(text) {
+      $("export-hint").hidden = !text;
+      $("export-hint").textContent = text;
+    }
+
+    function shareFile() {
+      return new File([result.blob], result.name, { type: "application/pdf" });
+    }
+
+    function canShare() {
+      try {
+        return Boolean(navigator.canShare && navigator.canShare({ files: [shareFile()] }));
+      } catch (error) {
+        return false;
+      }
+    }
+
+    function release() {
+      if (!result) return;
+      const { url } = result;
+      result = null;
+      // Zeit lassen, falls der Download noch läuft.
+      setTimeout(() => URL.revokeObjectURL(url), 120000);
+    }
+
+    /** Zeigt die fertigen Seiten im Fenster selbst, wenn sich kein neues öffnen lässt. */
+    async function showPages() {
+      const view = $("export-pages");
+      const current = result;
+      view.textContent = "";
+      view.hidden = false;
+      dialog.classList.add("viewing");
+      for (const page of scan.pages.filter(isUsable)) {
+        const source = await Images.readPixels(await photoOf(page), 8192);
+        const output = await Engine.run("render", {
+          ...source, corners: page.corners, rotation: page.rotation, format: page.format,
+          dpi: 150, look: { ...lookOf(page) }, bend: page.bend, shape: shapeOf(sizeOf(page))
+        });
+        const image = await Images.toJpeg(output.pixels, output.plan.width, output.plan.height, 0.85);
+        if (result !== current) return;
+        const element = document.createElement("img");
+        element.alt = `Seite ${scan.pages.indexOf(page) + 1}`;
+        // Als Daten-Adresse lässt sich das Bild auch in einer Vorschau gedrückt halten und sichern.
+        element.src = await new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.readAsDataURL(image);
+        });
+        view.append(element);
+      }
+    }
+
+    $("export-open").addEventListener("click", (event) => {
+      if (!IN_PREVIEW) return;
+      event.preventDefault();
+      showPages().catch((error) => {
+        console.error(error);
+        hint("Die Seiten konnten nicht angezeigt werden.");
+      });
+    });
+    $("export-button").addEventListener("click", open);
+    // Vorschaufenster sperren oft das Absenden von Formularen, daher startet der Knopf selbst.
+    $("export-start").addEventListener("click", start);
+    $("export-form").addEventListener("submit", (event) => { event.preventDefault(); start(); });
+    $("export-cancel").addEventListener("click", () => dialog.close());
+    $("export-check").addEventListener("click", () => {
+      dialog.close();
+      editor.startRound(scan.pages.some((page) => page.status === "review") ? "unsure" : "all");
+    });
+    $("export-abort").addEventListener("click", () => { aborted = true; dialog.close(); });
+    $("export-close").addEventListener("click", () => dialog.close());
+    $("export-share").addEventListener("click", async () => {
+      try {
+        await navigator.share({ files: [shareFile()] });
+      } catch (error) {
+        if (error.name !== "AbortError") hint("Teilen ist hier nicht möglich.");
+      }
+    });
+    dialog.addEventListener("cancel", () => { aborted = true; });
+    dialog.addEventListener("close", () => { if (!exporting) release(); });
+
+    return { deliver: finish, cleanName };
+  })();
+
+  /* ---------- 7.9 Text erkennen und als PDF ausgeben ---------- */
+
+  (() => {
+    const dialog = $("text-dialog");
+    const MAX_LANGUAGES = 3;
+    const languages = new Set(["deu", "eng"]);
+    let running = false;
+    let aborted = false;
+    let results = [];
+    const imageUrls = [];
+
+    try {
+      const saved = JSON.parse(localStorage.getItem("text-languages") || "null");
+      const known = new Set(TextEngine.LANGUAGES.map(([code]) => code));
+      if (Array.isArray(saved) && saved.some((code) => known.has(code))) {
+        languages.clear();
+        for (const code of saved.filter((c) => known.has(c)).slice(0, MAX_LANGUAGES)) languages.add(code);
+      }
+    } catch (error) {
+      // Privater Modus ohne Speicher: Die Voreinstellung genügt.
+    }
+
+    $("text-languages").innerHTML = TextEngine.LANGUAGES.map(([code, name]) =>
+      `<button type="button" class="language" data-code="${code}">${name}<svg class="icon"><use href="#icon-check"/></svg></button>`).join("");
+
+    function renderLanguages() {
+      for (const entry of $("text-languages").children) {
+        const active = languages.has(entry.dataset.code);
+        entry.setAttribute("aria-pressed", String(active));
+        entry.disabled = !active && languages.size >= MAX_LANGUAGES;
+      }
+      $("text-start").disabled = languages.size === 0;
+    }
+
+    $("text-languages").addEventListener("click", (event) => {
+      const entry = event.target.closest(".language");
+      if (!entry) return;
+      const { code } = entry.dataset;
+      if (languages.has(code)) languages.delete(code);
+      else languages.add(code);
+      renderLanguages();
+      try {
+        localStorage.setItem("text-languages", JSON.stringify([...languages]));
+      } catch (error) {
+        // Ohne Speicher gilt die Auswahl nur bis zum Schließen.
+      }
+    });
+
+    function showStep(step) {
+      $("text-form").hidden = step !== "form";
+      $("text-running").hidden = step !== "running";
+      $("text-done").hidden = step !== "done";
+      dialog.classList.toggle("full", step !== "form");
+    }
+
+    function warn(message) {
+      $("text-warning").hidden = !message;
+      $("text-warning").textContent = message;
+    }
+
+    function open() {
+      // Gewählte Sprachen stehen oben, damit man sie nicht suchen muss.
+      const list = $("text-languages");
+      const order = TextEngine.LANGUAGES.map(([code]) => code);
+      const rank = (entry) => order.indexOf(entry.dataset.code) - (languages.has(entry.dataset.code) ? 1000 : 0);
+      list.append(...Array.from(list.children).sort((a, b) => rank(a) - rank(b)));
+      list.scrollTop = 0;
+      renderLanguages();
+      const available = TextEngine.isAvailable();
+      warn(available ? "" : "Geht nur über die Webadresse der App, ab iPadOS 16.4.");
+      if (!available) $("text-start").disabled = true;
+      showStep("form");
+      dialog.showModal();
+    }
+
+    function progress(done, total, label) {
+      $("text-label").textContent = label;
+      setBar("text", done / total);
+    }
+
+    const FLIPPED_FORMAT = { auto: "auto", portrait: "landscape", landscape: "portrait" };
+
+    const keyOf = (page) => JSON.stringify([page.corners, page.rotation, page.format, page.bend, [...languages]]);
+
+    async function readPage(page, onProgress) {
+      const key = keyOf(page);
+      if (page.text && page.text.key === key) return page.text;
+      const source = await Images.readPixels(await photoOf(page), 8192);
+      let best = null;
+      // Quer oder kopfüber fotografiert: Bei schlechtem Ergebnis werden die anderen Richtungen probiert.
+      for (const turn of [0, 1, 3, 2]) {
+        const output = await Engine.run("render", {
+          width: source.width, height: source.height, pixels: source.pixels.slice(0),
+          corners: page.corners, rotation: (page.rotation + turn) % 4,
+          format: turn % 2 ? FLIPPED_FORMAT[page.format] : page.format,
+          dpi: 300, look: { mode: "text", brightness: 0, contrast: 0 }, upscale: true, bend: page.bend
+        });
+        const image = await Images.toPng(output.pixels, output.plan.width, output.plan.height);
+        const result = await TextEngine.run("recognize", { image, languages: [...languages] }, onProgress);
+        if (aborted) throw new Error("ABORTED");
+        if (!best || result.confidence > best.confidence) best = result;
+        if (best.confidence >= 65) break;
+      }
+      page.text = { key, value: best.text, confidence: best.confidence };
+      return page.text;
+    }
+
+    async function start() {
+      running = true;
+      aborted = false;
+      exporting = true; // hält die Kachel-Warteschlange an
+      warn("");
+      showStep("running");
+      progress(0, 1, "Sprachen werden geladen");
+      try {
+        await whenIdle();
+        const selection = scan.pages.filter(isUsable);
+        if (aborted) return;
+        await TextEngine.run("prepare", { languages: [...languages] });
+        results = [];
+        for (let i = 0; i < selection.length; i++) {
+          const label = `Seite ${i + 1} von ${selection.length}`;
+          progress(i, selection.length, label);
+          const text = await readPage(selection[i], (part) => progress(i + part, selection.length, label));
+          if (aborted) return;
+          results.push({ page: selection[i], number: scan.pages.indexOf(selection[i]) + 1, ...text });
+        }
+        showResults();
+      } catch (error) {
+        if (aborted) return;
+        console.error(error);
+        warn(error.message);
+        showStep("form");
+      } finally {
+        TextEngine.stop();
+        running = false;
+        exporting = false;
+        pump();
+      }
+    }
+
+    function showResults() {
+      const list = $("text-results");
+      list.textContent = "";
+      for (const { page, number, value, confidence } of results) {
+        const section = document.createElement("section");
+        const image = document.createElement("img");
+        image.className = "paper";
+        image.alt = `Seite ${number}`;
+        image.src = page.thumbnail;
+        const column = document.createElement("div");
+        if (value && confidence < 65) {
+          const remark = document.createElement("p");
+          remark.className = "remark";
+          remark.textContent = "Schwer lesbar, bitte mit dem Original vergleichen.";
+          column.append(remark);
+        }
+        const body = document.createElement("div");
+        body.className = value ? "text-body" : "text-body none";
+        body.textContent = value || "Kein gedruckter Text gefunden.";
+        column.append(body);
+        section.append(image, column);
+        list.append(section);
+      }
+      const hasText = results.some((result) => result.value);
+      $("text-save").disabled = !hasText;
+      $("text-copy").disabled = !hasText;
+      showStep("done");
+      list.scrollTop = 0;
+      showPosition();
+      sharpenImages(results).catch((error) => console.error(error));
+    }
+
+    /** Ersetzt die kleinen Vorschaubilder nacheinander durch schärfere. */
+    async function sharpenImages(current) {
+      const images = Array.from($("text-results").querySelectorAll("img"));
+      for (let i = 0; i < current.length; i++) {
+        const { page } = current[i];
+        const source = await Images.readPixels(page.proof, 1600);
+        const result = await Engine.run("look", { ...source, look: { ...lookOf(page) } });
+        const blob = await Images.toJpeg(result.pixels, result.width, result.height, 0.86);
+        if (results !== current || !dialog.open) return;
+        const url = URL.createObjectURL(blob);
+        imageUrls.push(url);
+        images[i].src = url;
+      }
+    }
+
+    function showPosition() {
+      const list = $("text-results");
+      const sections = Array.from(list.children);
+      const middle = list.getBoundingClientRect().top + list.clientHeight / 2;
+      const index = sections.reduce((found, section, i) => (section.getBoundingClientRect().top <= middle ? i : found), 0);
+      $("text-page").hidden = sections.length < 2;
+      $("text-page").textContent = `Seite ${index + 1} von ${sections.length}`;
+    }
+    $("text-results").addEventListener("scroll", showPosition, { passive: true });
+
+    dialog.addEventListener("close", () => {
+      for (const url of imageUrls.splice(0)) URL.revokeObjectURL(url);
+      $("text-results").textContent = "";
+    });
+
+    async function save() {
+      $("text-save").disabled = true;
+      try {
+        const name = exporter.cleanName(`${nameOfScan()} Text`);
+        const texts = results.filter((result) => result.value).map((result) => result.value);
+        const blob = await PdfWriter.buildText(texts, name.replace(/\.pdf$/, ""));
+        dialog.close();
+        exporter.deliver(blob, name, texts.length);
+      } finally {
+        $("text-save").disabled = false;
+      }
+    }
+
+    async function copy() {
+      const text = results.map((result) => result.value).filter(Boolean).join("\n\n");
+      try {
+        await navigator.clipboard.writeText(text);
+        $("text-copy").textContent = "Kopiert";
+      } catch (error) {
+        $("text-copy").textContent = "Bitte Text markieren";
+      }
+      setTimeout(() => { $("text-copy").textContent = "Kopieren"; }, 2500);
+    }
+
+    function abort() {
+      if (!running) return;
+      aborted = true;
+      TextEngine.stop();
+    }
+
+    $("text-button").addEventListener("click", () => {
+      if (running || exporting) showToast("Der vorherige Vorgang wird noch beendet. Bitte gleich noch einmal tippen.");
+      else open();
+    });
+    $("text-start").addEventListener("click", start);
+    $("text-form").addEventListener("submit", (event) => { event.preventDefault(); start(); });
+    $("text-cancel").addEventListener("click", () => dialog.close());
+    $("text-abort").addEventListener("click", () => { abort(); dialog.close(); });
+    $("text-close").addEventListener("click", () => dialog.close());
+    $("text-home").addEventListener("click", () => {
+      dialog.close();
+      goHome();
+    });
+    $("text-save").addEventListener("click", save);
+    $("text-copy").addEventListener("click", copy);
+    dialog.addEventListener("cancel", abort);
+  })();
+
+  /* ---------- 7.10 Offline-Betrieb vom Home-Bildschirm ---------- */
+
+  (() => {
+    const LANGUAGE_CACHE = "autodocscanner-sprachen-1";
+    const supported = !IN_PREVIEW && "serviceWorker" in navigator && window.isSecureContext && /^https?:$/.test(location.protocol);
+
+    function show(text, ready) {
+      $("offline-state").hidden = false;
+      $("offline-state").textContent = text;
+      if (ready && view === "scan") showToast(text);
+    }
+
+    async function countLanguages() {
+      const cache = await caches.open(LANGUAGE_CACHE);
+      return (await cache.keys()).length;
+    }
+
+    async function refresh() {
+      const count = await countLanguages();
+      const total = TextEngine.LANGUAGES.length;
+      $("text-offline").textContent = count >= total
+        ? "Alle Sprachen sind für den Flugmodus gespeichert."
+        : `${count} von ${total} Sprachen sind für den Flugmodus gespeichert.`;
+      $("text-load-all").hidden = count >= total;
+    }
+
+    /** Lädt alle Sprachdateien nacheinander, bereits gespeicherte werden übersprungen. */
+    async function loadAll() {
+      $("text-load-all").disabled = true;
+      try {
+        const cache = await caches.open(LANGUAGE_CACHE);
+        const { LANGUAGES } = TextEngine;
+        for (let i = 0; i < LANGUAGES.length; i++) {
+          const url = new URL(`lang/${LANGUAGES[i][0]}.traineddata.gz`, location.href).href;
+          if (!(await cache.match(url))) await cache.add(url);
+          $("text-offline").textContent = `${i + 1} von ${LANGUAGES.length} Sprachen gespeichert`;
+        }
+        await refresh();
+      } catch (error) {
+        $("text-offline").textContent = "Abgebrochen. Bitte Internetverbindung und freien Speicher prüfen.";
+      } finally {
+        $("text-load-all").disabled = false;
+      }
+    }
+
+    async function start() {
+      if (!supported) {
+        $("text-offline-area").hidden = true;
+        return;
+      }
+      $("text-load-all").addEventListener("click", loadAll);
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      try {
+        const registration = await navigator.serviceWorker.register("sw.js");
+        if (!hadController) show("Wird für den Flugmodus gespeichert …", false);
+        await navigator.serviceWorker.ready;
+        if (!hadController) show("Bereit für den Flugmodus", true);
+        refresh();
+        registration.addEventListener("updatefound", () => {
+          const next = registration.installing;
+          next.addEventListener("statechange", () => {
+            if (next.state === "installed" && hadController) {
+              showToast("Eine neue Version ist da. Sie startet beim nächsten Öffnen der App.");
+            }
+          });
+        });
+        if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => undefined);
+      } catch (error) {
+        console.warn("Offline-Speicherung nicht möglich", error);
+        show("Flugmodus noch nicht bereit, bitte mit Internet neu öffnen", false);
+      }
+    }
+
+    start();
+  })();
+
+
+  /* ---------- 7.11 Serienkamera ----------
+   * Viele Seiten hintereinander, ohne nach jedem Foto zu bestätigen. Jedes Foto landet
+   * sofort im Scan. Die Kamera-App des Geräts liefert oft mehr Bildpunkte, darum bleibt
+   * "Einzelnes Foto" daneben bestehen.
+   * ---------------------------------------- */
+
+  const seriesCamera = (() => {
+    const dialog = $("camera");
+    const video = $("camera-video");
+    const isAvailable = !IN_PREVIEW && window.isSecureContext && Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+    const SMALL_SIDE = 1500; // darunter ist kleine Schrift auf A4 kaum noch lesbar
+    let stream = null;
+    let shots = []; // Seiten dieser Serie
+    let attempt = 0;
+    let busy = false;
+    let shotUrl = "";
+
+    function stop() {
+      attempt++;
+      if (stream) for (const track of stream.getTracks()) track.stop();
+      stream = null;
+      video.srcObject = null;
+      $("camera-shutter").disabled = true;
+    }
+
+    function note(text) {
+      $("camera-note").hidden = !text;
+      $("camera-note-text").textContent = text;
+    }
+
+    async function start() {
+      stop();
+      note("");
+      const mine = attempt;
+      try {
+        const fresh = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 4032 }, height: { ideal: 3024 } }
+        });
+        if (mine !== attempt || !dialog.open) {
+          for (const track of fresh.getTracks()) track.stop();
+          return;
+        }
+        stream = fresh;
+        const [track] = stream.getVideoTracks();
+        track.addEventListener("ended", () => { if (mine === attempt) note("Die Kamera wurde unterbrochen."); });
+        video.srcObject = stream;
+        await video.play().catch(() => undefined);
+        const abilities = track.getCapabilities ? track.getCapabilities() : {};
+        $("camera-light").hidden = !abilities.torch;
+        $("camera-light").setAttribute("aria-pressed", "false");
+        $("camera-shutter").disabled = false;
+      } catch (error) {
+        if (mine !== attempt) return;
+        console.warn("Kamera", error);
+        note(error.name === "NotAllowedError" ? "Der Zugriff auf die Kamera ist nicht erlaubt. Das lässt sich in den Einstellungen des Browsers ändern."
+          : "Die Kamera ließ sich nicht öffnen.");
+      }
+    }
+
+    function showShots() {
+      const last = shots[shots.length - 1];
+      $("camera-count").textContent = shots.length ? countPages(shots.length) : "";
+      $("camera-discard").hidden = !last;
+      $("camera-shot").hidden = !last;
+      if (shotUrl) URL.revokeObjectURL(shotUrl);
+      shotUrl = last ? URL.createObjectURL(last.blob) : "";
+      if (last) $("camera-shot").src = shotUrl;
+    }
+
+    /** Ein Standbild. Wo der Browser echte Fotos aus dem Kamerabild erlaubt, sind sie schärfer. */
+    async function takePhoto() {
+      const [track] = stream.getVideoTracks();
+      if (window.ImageCapture && ImageCapture.prototype.takePhoto) {
+        try {
+          const blob = await new ImageCapture(track).takePhoto();
+          const image = await Images.readPixels(blob, 64);
+          if (image.width > 0) return blob;
+        } catch (error) { /* dann das Bild aus dem Sucher */ }
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.getContext("2d").drawImage(video, 0, 0);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.95));
+      Images.dispose(canvas);
+      return blob;
+    }
+
+    async function shoot() {
+      if (busy || !stream || !video.videoWidth) return;
+      busy = true;
+      const blink = $("camera-blink");
+      blink.classList.remove("on");
+      void blink.offsetWidth; // startet die Animation neu
+      blink.classList.add("on");
+      try {
+        const blob = await takePhoto();
+        if (!blob) throw new Error("Kein Bild");
+        const before = view === "scan" ? scan.pages.length : 0;
+        addFiles([new File([blob], `Aufnahme ${shots.length + 1}.jpg`, { type: blob.type || "image/jpeg" })]);
+        shots.push({ blob, page: scan.pages[Math.max(before, scan.pages.length - 1)] });
+        showShots();
+        if (shots.length === 1 && Math.min(video.videoWidth, video.videoHeight) < SMALL_SIDE && !window.ImageCapture) {
+          $("camera-count").textContent = "1 Seite, für kleine Schrift besser einzelne Fotos";
+        }
+      } catch (error) {
+        console.error(error);
+        note("Das Foto hat nicht geklappt.");
+      } finally {
+        busy = false;
+      }
+    }
+
+    function discard() {
+      const last = shots.pop();
+      if (!last) return;
+      // Eine Doppelseite kann aus dem Foto schon zwei Seiten gemacht haben.
+      const pages = scan.pages.filter((page) => page.photoId === last.page.photoId);
+      scan.total -= pages.filter(isOpen).length;
+      scan.pages = scan.pages.filter((page) => !pages.includes(page));
+      renderStack();
+      showShots();
+    }
+
+    function open() {
+      shots = [];
+      showShots();
+      $("camera-light").hidden = true;
+      dialog.showModal();
+      start();
+    }
+
+    $("camera-shutter").addEventListener("click", shoot);
+    $("camera-discard").addEventListener("click", discard);
+    $("camera-done").addEventListener("click", () => dialog.close());
+    $("camera-single").addEventListener("click", () => {
+      dialog.close();
+      $("camera-input").click();
+    });
+    $("camera-light").addEventListener("click", async () => {
+      const on = $("camera-light").getAttribute("aria-pressed") !== "true";
+      try {
+        await stream.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: on }] });
+        $("camera-light").setAttribute("aria-pressed", String(on));
+      } catch (error) {
+        $("camera-light").hidden = true;
+      }
+    });
+    dialog.addEventListener("close", () => {
+      stop();
+      shots = [];
+      showShots();
+      if (!scan.pages.some(isOpen) && !problems.report()) reportWarnings();
+    });
+    // Im Hintergrund gibt das System die Kamera frei. Beim Zurückkehren startet sie neu.
+    document.addEventListener("visibilitychange", () => {
+      if (!dialog.open) return;
+      if (document.hidden) stop();
+      else start();
+    });
+    return { isAvailable, open };
+  })();
+
+  /* ---------- 7.12 Eingabe: Auswahl, Kamera, Drag & Drop ---------- */
+
+  for (const button of ["photos-button", "empty-photos"]) {
+    $(button).addEventListener("click", () => {
+      popups.close();
+      $("photos-input").click();
+    });
+  }
+  for (const button of document.querySelectorAll("[data-camera]")) {
+    if (button.dataset.camera === "series") button.hidden = !seriesCamera.isAvailable;
+    else if (!seriesCamera.isAvailable) button.textContent = "Kamera";
+    button.addEventListener("click", () => {
+      popups.close();
+      if (button.dataset.camera === "series") seriesCamera.open();
+      else $("camera-input").click();
+    });
+  }
+  $("camera-button").addEventListener("click", (event) => {
+    if (seriesCamera.isAvailable) popups.toggle($("camera-menu"), event.currentTarget);
+    else $("camera-input").click();
+  });
+  $("add-button").addEventListener("click", (event) => popups.toggle($("add-menu"), event.currentTarget));
+  $("adjust-button").addEventListener("click", (event) => popups.toggle($("adjust-panel"), event.currentTarget));
+  $("stack-area").addEventListener("scroll", () => popups.close(), { passive: true });
+
+  const isPad = /iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  $("privacy-note").textContent = `Deine Bilder verlassen dieses ${/iPhone/.test(navigator.userAgent) ? "iPhone" : isPad ? "iPad" : "Gerät"} nicht.`;
+  showName();
+  renderStack();
+  startLibrary();
+
+  // Der Mini-Hund läuft nur beim Öffnen der App herein, danach schläft er.
+  if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    $("den").classList.add("arriving");
+    $("den").addEventListener("animationend", (event) => {
+      if (event.animationName === "arrive") $("den").classList.remove("arriving");
+    });
+  }
+  for (const id of ["photos-input", "camera-input"]) {
+    $(id).addEventListener("change", (event) => {
+      addFiles(event.target.files);
+      event.target.value = "";
+    });
+  }
+
+  const carriesFiles = (event) => event.dataTransfer && Array.from(event.dataTransfer.types).includes("Files");
+  const dialogOpen = () => Boolean(document.querySelector("dialog[open]"));
+  let veilTimer = 0;
+  document.addEventListener("dragover", (event) => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    if (dialogOpen()) return;
+    event.dataTransfer.dropEffect = "copy";
+    $("drop-veil").hidden = false;
+    clearTimeout(veilTimer);
+    veilTimer = setTimeout(() => { $("drop-veil").hidden = true; }, 400);
+  });
+  document.addEventListener("drop", (event) => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    $("drop-veil").hidden = true;
+    if (!dialogOpen()) addFiles(event.dataTransfer.files);
+  });
+
+  // Schutz vor versehentlichem Verlust des Stapels.
+  window.addEventListener("beforeunload", (event) => {
+    if (saver.hasUnsaved()) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
+})();
