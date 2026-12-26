@@ -4,6 +4,9 @@ Dokumentenscanner für iPad und iPhone, der vollständig auf dem Gerät läuft. 
 
 - Blätter und Buchseiten automatisch erkennen, gerade ziehen und aufbereiten
 - Gewölbte Seiten automatisch glattziehen (abschaltbar)
+- Starke Schatten und Spiegelungen leicht abschwächen (abschaltbar, es wird nichts hinzugefügt oder entfernt)
+- Prüfrunde: unsichere Seiten zuerst, mit bis zu drei weiteren Rahmen als „Vorschlag“
+- Rahmen enger oder weiter stellen, Hinweis bei fehlendem Rand oder Unschärfe
 - Mehrseitige A4-PDFs speichern
 - Gedruckten Text in 57 Sprachen mit lateinischem Alphabet erkennen und als eigenes PDF speichern
 
@@ -25,7 +28,7 @@ Dokumentenscanner für iPad und iPhone, der vollständig auf dem Gerät läuft. 
 
 ## Blatterkennung
 
-Ein kleines, eigens trainiertes Bildmodell (rund 880.000 Parameter, in `index.html` enthalten) findet das Blatt und den Buchfalz. Eine Kantensuche bestimmt danach die genauen Ecken. Trainiert wurde es mit künstlich erzeugten Szenen und mit Fotos aus dem Datensatz [Open Images](https://storage.googleapis.com/openimages/web/index.html) (Fotos: CC BY 2.0, Beschriftungen von Google: CC BY 4.0). Die Trainingsfotos selbst sind nicht enthalten.
+Zwei kleine, eigens trainierte Bildmodelle arbeiten zusammen, beide sind in `index.html` enthalten. Das erste (rund 880.000 Parameter) findet das Blatt und den Buchfalz. Das zweite (rund 230.000 Parameter) prüft jede Blattkante in höherer Auflösung und rückt sie zurecht. Kommen mehrere Rahmen in Frage, gewinnt der, bei dem beide am besten übereinstimmen; die anderen erscheinen als „Vorschlag“. Die Rechnung läuft über einen eigenen kleinen WebAssembly-Baustein (ebenfalls in `index.html`), ohne WebAssembly rechnet die App in JavaScript weiter. Trainiert wurden sie mit künstlich erzeugten Szenen und mit Fotos aus dem Datensatz [Open Images](https://storage.googleapis.com/openimages/web/index.html) (Fotos: CC BY 2.0, Beschriftungen von Google: CC BY 4.0). Die Trainingsfotos selbst sind nicht enthalten.
 
 ## Glattziehen
 
