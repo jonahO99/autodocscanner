@@ -761,7 +761,11 @@ const Store = (() => {
   const isUsable = (page) => page.status === "done" || page.status === "review";
 
   // Fokusrahmen nur bei Bedienung mit Tastatur, nicht nach einem Fingertipp.
-  document.addEventListener("keydown", () => document.documentElement.classList.add("keyboard"), true);
+  document.addEventListener("keydown", (event) => {
+    // Tippen in ein Textfeld ist keine Bedienung mit Tastatur, auch nicht auf dem Bildschirm.
+    if (event.key !== "Tab" && event.target.matches && event.target.matches("input:not([type=range])")) return;
+    document.documentElement.classList.add("keyboard");
+  }, true);
   document.addEventListener("pointerdown", () => document.documentElement.classList.remove("keyboard"), true);
 
   /* ---------- 7.1 Hinweise ---------- */
@@ -3303,6 +3307,7 @@ const Store = (() => {
     function progress(done, total, label) {
       $("export-label").textContent = label;
       setBar("export", done / total);
+      $("export-runner").style.transform = `translateX(${done / total * 100}%)`;
     }
 
     /** Zeigt das fertige PDF zum Teilen, Laden und Ansehen und startet den Download. */

@@ -9,7 +9,7 @@ RANGES={
 'source-serif-4-vietnamese':'U+102-103,U+110-111,U+128-129,U+168-169,U+1A0-1A1,U+1AF-1B0,U+1EA0-1EF9,U+20AB'}
 fonts=''.join('@font-face { font-family: "%s"; font-weight: 200 900; src: url(data:font/woff2;base64,%s) format("woff2"); unicode-range: %s; }\n'%('Source Serif 4',b64(f'schrift/{k}-wght-normal.woff2'),v) for k,v in RANGES.items())
 css=r('style.css').replace('/* @@FONTS@@ */',fonts)
-for n in ('laptop','traurig','schlafen','logo','morgens','sitzen','suchen','bringen'): css=css.replace(f'@@{n}@@','data:image/png;base64,'+b64(f'hund/{n}.png'))
+for n in ('laptop','traurig','schlafen','logo','morgens','sitzen','suchen','bringen','rennen'): css=css.replace(f'@@{n}@@','data:image/png;base64,'+b64(f'hund/{n}.png'))
 h='''<!DOCTYPE html>
 <html lang="de">
 <head>

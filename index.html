@@ -115,6 +115,8 @@ button { padding: 0; border: 0; background: none; touch-action: manipulation; cu
 button:disabled { cursor: default; }
 :focus-visible { outline: 0; }
 .keyboard :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+/* Textfelder zeigen den Fokus schon an ihrem Kästchen. Ein zweiter Rahmen darin sähe doppelt aus. */
+.keyboard input:not([type="range"]):focus-visible { outline: 0; border-radius: 0; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .muted { color: var(--muted); }
 .accent { color: var(--accent-text); }
@@ -389,6 +391,10 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
 .window-head { display: flex; align-items: center; justify-content: space-between; height: 32px; }
 .window-body > .muted, .window-body > p { margin-top: 14px; overflow-wrap: anywhere; }
 .window-body > .track { margin-top: 26px; }
+/* Der Hund läuft mit dem Fortschritt mit: Seine Bahn ist um seine eigene Breite kürzer als die Linie. */
+.runner { width: calc(100% - 54px); margin: 22px 0 -7px; transition: transform 0.3s linear; pointer-events: none; }
+.window-body > .runner + .track { margin-top: 0; }
+.dog.rennen { --zoom: 1.5; --frames: 6; --time: 480ms; background-image: url(data:image/png;base64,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); }
 .window-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 26px; margin-top: auto; padding-top: 24px; }
 .remark { color: var(--accent-text); font-weight: 500; }
 .field { display: flex; align-items: center; height: 44px; margin-top: 18px; padding: 0 12px; border-radius: 10px; background: var(--field); font-size: 17px; }
@@ -595,6 +601,7 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
 }
 @media (prefers-reduced-motion: reduce) {
   .dog { animation: none; }
+  .runner { display: none; }
   .dog.bringen { animation: none; background-position: 100% 0; }
   .dog.suchen, .dog.sitzen, .dog.morgens { animation: none; }
   .track > div, .knob, .knob::after { transition: none; }
@@ -825,7 +832,7 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
   <label class="row" id="archive-expiry-row"><span>Als PDF gesicherte Scans löschen</span><select class="quiet-select" id="archive-expiry"></select></label>
   <p class="muted" id="archive-usage"></p>
   <p class="muted" id="offline-state" role="status" hidden></p>
-  <p class="muted">Version vom 26.12.2026, 21:37</p>
+  <p class="muted">Version vom 26.12.2026, 21:57</p>
 </div>
 <div class="popup adjust" id="adjust-panel" role="group" aria-label="Alle Seiten anpassen" hidden>
   <label class="slider"><span class="slider-label">Helligkeit <output id="batch-brightness-value">0</output></span><input id="batch-brightness" type="range" min="-100" max="100" value="0"></label>
@@ -923,6 +930,7 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
   <div class="window-body" id="export-running" hidden>
     <h2>PDF wird erstellt</h2>
     <p class="muted" id="export-label" role="status"></p>
+    <div class="runner" id="export-runner" aria-hidden="true"><i class="dog rennen"></i></div>
     <div class="track" id="export-track" role="progressbar" aria-label="PDF-Erstellung" aria-valuemin="0" aria-valuemax="100"><div id="export-bar"></div></div>
     <div class="window-actions"><button class="text-button" id="export-abort" type="button">Abbrechen</button></div>
   </div>
@@ -5652,7 +5660,11 @@ const Store = (() => {
   const isUsable = (page) => page.status === "done" || page.status === "review";
 
   // Fokusrahmen nur bei Bedienung mit Tastatur, nicht nach einem Fingertipp.
-  document.addEventListener("keydown", () => document.documentElement.classList.add("keyboard"), true);
+  document.addEventListener("keydown", (event) => {
+    // Tippen in ein Textfeld ist keine Bedienung mit Tastatur, auch nicht auf dem Bildschirm.
+    if (event.key !== "Tab" && event.target.matches && event.target.matches("input:not([type=range])")) return;
+    document.documentElement.classList.add("keyboard");
+  }, true);
   document.addEventListener("pointerdown", () => document.documentElement.classList.remove("keyboard"), true);
 
   /* ---------- 7.1 Hinweise ---------- */
@@ -8194,6 +8206,7 @@ const Store = (() => {
     function progress(done, total, label) {
       $("export-label").textContent = label;
       setBar("export", done / total);
+      $("export-runner").style.transform = `translateX(${done / total * 100}%)`;
     }
 
     /** Zeigt das fertige PDF zum Teilen, Laden und Ansehen und startet den Download. */

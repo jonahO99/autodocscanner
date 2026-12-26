@@ -94,6 +94,8 @@ button { padding: 0; border: 0; background: none; touch-action: manipulation; cu
 button:disabled { cursor: default; }
 :focus-visible { outline: 0; }
 .keyboard :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+/* Textfelder zeigen den Fokus schon an ihrem Kästchen. Ein zweiter Rahmen darin sähe doppelt aus. */
+.keyboard input:not([type="range"]):focus-visible { outline: 0; border-radius: 0; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .muted { color: var(--muted); }
 .accent { color: var(--accent-text); }
@@ -368,6 +370,10 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
 .window-head { display: flex; align-items: center; justify-content: space-between; height: 32px; }
 .window-body > .muted, .window-body > p { margin-top: 14px; overflow-wrap: anywhere; }
 .window-body > .track { margin-top: 26px; }
+/* Der Hund läuft mit dem Fortschritt mit: Seine Bahn ist um seine eigene Breite kürzer als die Linie. */
+.runner { width: calc(100% - 54px); margin: 22px 0 -7px; transition: transform 0.3s linear; pointer-events: none; }
+.window-body > .runner + .track { margin-top: 0; }
+.dog.rennen { --zoom: 1.5; --frames: 6; --time: 480ms; background-image: url(@@rennen@@); }
 .window-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 26px; margin-top: auto; padding-top: 24px; }
 .remark { color: var(--accent-text); font-weight: 500; }
 .field { display: flex; align-items: center; height: 44px; margin-top: 18px; padding: 0 12px; border-radius: 10px; background: var(--field); font-size: 17px; }
@@ -574,6 +580,7 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
 }
 @media (prefers-reduced-motion: reduce) {
   .dog { animation: none; }
+  .runner { display: none; }
   .dog.bringen { animation: none; background-position: 100% 0; }
   .dog.suchen, .dog.sitzen, .dog.morgens { animation: none; }
   .track > div, .knob, .knob::after { transition: none; }
