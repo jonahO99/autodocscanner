@@ -131,7 +131,7 @@ button:disabled { cursor: default; }
   background: var(--surface); box-shadow: var(--paper-shadow);
 }
 .sheet-of-paper .icon-button { width: 60px; height: 60px; }
-.empty-foot { text-align: center; color: var(--muted); min-height: 48px; }
+.empty-foot { text-wrap: balance; text-align: center; color: var(--muted); min-height: 48px; }
 
 /* Stapel */
 .grid { list-style: none; margin: 0; padding: 10px calc(var(--edge) + var(--safe-right)) 34px calc(var(--edge) + var(--safe-left)); display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 30px 40px; align-items: end; }
@@ -312,25 +312,37 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
 @media (max-width: 680px) {
   :root { --edge: 22px; }
   .topbar { flex-wrap: wrap; gap: 6px 20px; padding-top: calc(18px + var(--safe-top)); padding-bottom: 16px; }
-  .topbar .doc-name { flex: 0 1 100%; }
-  .topbar#topbar .group { width: 100%; justify-content: space-between; gap: 14px; }
+  /* Erste Zeile: Name und Prüfen, zweite Zeile: Hinzufügen, Text, PDF. */
+  #topbar:not([hidden]) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
+  #topbar .group { display: contents; }
+  #topbar .doc-name { grid-area: 1 / 1 / 2 / 4; justify-self: start; max-width: calc(100% - 92px); font-size: 24px; }
+  #check-button { grid-area: 1 / 3; justify-self: end; }
+  #add-button { grid-area: 2 / 1; }
+  #text-button { grid-area: 2 / 2; justify-self: center; }
+  #export-button, #progress-count { grid-area: 2 / 3; justify-self: end; }
   .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 26px; }
-  .bottombar .modes { gap: 20px; font-size: 16px; }
+  .bottombar { gap: 18px; }
+  .bottombar .modes { flex: 1; gap: 10px; justify-content: space-between; font-size: clamp(13px, 3.8vw, 15px); }
   .window[open], .window.languages[open] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .window.languages[open] { grid-template-rows: minmax(0, 1fr); }
   .window-side { padding: 14px; gap: 6px; }
   .window-side .paper { max-height: 150px; }
   .window-body { padding: 24px 22px 20px; }
-  .window-actions { gap: 4px 22px; }
+  .window-actions { gap: 4px 13px; }
   .dog.feiern { --zoom: 5; }
   .dog.traurig { --zoom: 4; }
   .language-list { grid-template-columns: 1fr; }
   .text-results section { grid-template-columns: minmax(0, 1fr); gap: 24px; }
   .toast { flex-wrap: wrap; justify-content: space-between; gap: 0 20px; width: calc(100vw - 32px); padding: 10px 20px; }
-  .editor-layout { grid-template-columns: minmax(0, 1fr); }
-  .editor-bar, .stage { grid-column: 1; }
   .editor-bar { padding-top: calc(12px + var(--safe-top)); padding-bottom: 12px; }
-  .editor-preview { display: none; }
+  /* Ergebnis neben dem Foto, bei Fotos im Querformat darunter. */
+  .editor-layout { grid-template-columns: minmax(0, 1fr) calc(84px + var(--edge)); grid-template-rows: auto minmax(0, 1fr) auto auto; column-gap: 14px; }
+  .editor-bar, .editor-side { grid-column: 1 / 3; }
+  .stage { grid-column: 1; grid-row: 2; }
+  .editor-preview { grid-column: 2; grid-row: 2; margin: 0; width: 84px; height: 124px; }
+  .editor-side { grid-row: 4; }
+  .wide-photo .stage { grid-column: 1 / 3; }
+  .wide-photo .editor-preview { grid-column: 1 / 3; grid-row: 3; justify-self: center; margin: 14px 0 0; width: 140px; height: 96px; }
   .editor-side { padding: 12px calc(var(--edge) + var(--safe-right)) calc(14px + var(--safe-bottom)) var(--edge); }
   .row { min-height: 46px; }
 }
@@ -348,6 +360,42 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
 }
 .editor-preview canvas { max-width: 100%; max-height: 100%; }
 #export-result { white-space: pre-line; }
+/* Handy quer: wenig Höhe, dafür Platz nebeneinander */
+@media (max-height: 500px) and (orientation: landscape) {
+  :root { --edge: 28px; }
+  .topbar { flex-wrap: nowrap; padding-top: calc(10px + var(--safe-top)); padding-bottom: 8px; }
+  .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px 28px; }
+  .bottombar, .progress { min-height: 52px; }
+  .progress { height: 52px; }
+  .empty { padding: calc(28px + var(--safe-top)) 24px calc(12px + var(--safe-bottom)); gap: 24px; }
+  .empty-foot { min-height: 0; }
+  .sheet-of-paper { width: 250px; aspect-ratio: auto; height: calc(100dvh - 130px); min-height: 180px; }
+  .editor-layout { grid-template-columns: minmax(0, 56fr) 84px minmax(340px, 44fr); grid-template-rows: auto minmax(0, 1fr); column-gap: 16px; }
+  .stage { grid-column: 1; grid-row: 1 / 3; }
+  .editor-preview { grid-column: 2; grid-row: 1 / 3; width: 84px; height: 124px; margin: calc(16px + var(--safe-top)) 0 0; }
+  .editor-bar { grid-column: 3; grid-row: 1; padding: calc(8px + var(--safe-top)) calc(var(--edge) + var(--safe-right)) 4px 0; }
+  .editor-side { grid-column: 3; grid-row: 2; padding: 0 calc(var(--edge) + var(--safe-right)) var(--safe-bottom) 0; overflow-y: auto; }
+  .editor-tools { margin-bottom: 0; column-gap: 10px; }
+  .row { min-height: 44px; }
+  .window[open] { min-height: 0; grid-template-columns: 220px minmax(0, 1fr); }
+  .window-side { padding: 12px; gap: 6px; }
+  .window-side .paper { max-height: 200px; }
+  .window-body { padding: 18px 24px 14px; }
+  .field { height: 44px; margin-top: 8px; }
+  .choices { margin-top: 4px; }
+  .choice { min-height: 44px; }
+  .window-actions { padding-top: 10px; }
+  .dog.feiern, .dog.traurig { --zoom: 5; }
+  .dog.laptop { --zoom: 3; }
+  .reading h2 { margin-top: 10px; }
+  .reading .track { margin: 14px 0 8px; }
+  .language-list { flex-basis: 100px; min-height: 90px; margin-top: 8px; }
+  .toast { bottom: calc(60px + var(--safe-bottom)); }
+}
+@media (max-width: 680px) and (max-height: 640px) {
+  #export-cover { display: none; }
+  .window-side { padding: 6px 14px; }
+}
 </style>
 </head>
 <body>
@@ -5511,6 +5559,7 @@ const TextEngine = (() => {
       try {
         await Images.toCanvas(page.file, EDITOR_SIDE, photo);
         if (mySession !== session) return;
+        dialog.classList.toggle("wide-photo", photo.width > photo.height);
         const { width, height } = photo;
         const pixels = photo.getContext("2d").getImageData(0, 0, width, height).data.buffer;
         await Engine.run("openEditor", { pixels, width, height });

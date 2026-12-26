@@ -1,7 +1,7 @@
 /* AutoDocScanner: hält die App für den Flugmodus auf dem Gerät. */
 "use strict";
 
-const APP_CACHE = "autodocscanner-app-434960981f";
+const APP_CACHE = "autodocscanner-app-e59fa64532";
 const LANGUAGE_CACHE = "autodocscanner-sprachen-1";
 const APP_FILES = [
   "./", "manifest.webmanifest", "icon-180.png", "icon-512.png",
