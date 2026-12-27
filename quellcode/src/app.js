@@ -1518,14 +1518,14 @@ const Store = (() => {
     $("privacy-note").hidden = !$("name-hint").hidden;
     $("privacy-note").textContent = `Alles bleibt auf diesem ${DEVICE}.`;
     if (dogs[0].classList.contains("morgens")) return; // streckt sich noch
-    let pose = part === "evening" ? "schlafen" : "sitzen";
-    // Morgens streckt er sich einmal, danach sitzt er.
+    // Er schläft. Nur morgens streckt er sich einmal.
+    let pose = "schlafen";
     if (part === "morning" && !REDUCED_MOTION.matches && SETTINGS.read("gestreckt") !== new Date().toDateString()) {
       pose = "morgens";
     }
     for (const dog of dogs) {
       if (dog.classList.contains(pose)) continue;
-      dog.classList.remove("sitzen", "schlafen", "morgens");
+      dog.classList.remove("schlafen", "morgens");
       dog.classList.add(pose);
     }
   }

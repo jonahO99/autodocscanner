@@ -14,6 +14,8 @@ function createVisionCore() {
   const DETECTION_SIZE = 640;
   const RIVAL_LIMIT = 0.45, GAP_LIMIT = 0.08;
   const CONFIDENCE_WEIGHTS = [1.565, 1.254, 1.143, 0.172, 9.446, -0.842, 2.408, 0.0, 0.19, 0.329, 0.15, -24.303, 0.562, 0.623, 1.785, 14.469];
+  // Zweite, vorsichtigere Einstellung: nur für die Anzeige "Fertig" oder "Prüfen", nicht dafür, ob geschnitten wird.
+  const DISPLAY_WEIGHTS = [-0.75, 2.244, -0.852, 3.44, 11.545, -0.082, 4.067, 0.0, -0.57, 1.519, -0.277, -18.302, 2.743, 0.514, -11.149, 7.207];
   const JUDGE_WEIGHTS = [4.188, -0.596, 1.533, 18.979, -1.509, 2.329, 1.062, 0.302, 1.064, 0.149, -0.255, 4.337, -0.538, -4.923, -10.848, 1.004, -0.031, -1.173, 0.292, -0.404, -1.117, -2.144, 3.371, 7.543, -0.655, -0.238];
 
   /* ---------- 1.1 Grundbausteine ---------- */
@@ -1565,7 +1567,9 @@ function createVisionCore() {
     const line = findFold(fold, sheet, inside, size);
     const whole = inside;
     // Schwächere Linien sind meist Knicke, Bildränder oder aufeinanderliegende Zettel.
-    const isBook = Boolean(line && line.share > 0.7 && line.balance > 0.1 && line.score > 0.74);
+    const isBook = Boolean(line && ((line.share > 0.7 && line.balance > 0.1 && line.score > 0.74) ||
+      // Schwächer, aber auf ganzer Länge und in der Mitte: ebenfalls ein Falz.
+      (line.share > 0.95 && line.balance > 0.25 && line.score > 0.55)));
     // In der Mitte geteilt, aber ohne durchgehendes Papier: zwei lose Blätter dicht nebeneinander.
     if (line && !isBook && line.score > 0.45 && line.balance > 0.3 && line.paper < 0.91) rival = 1;
     // Karten leicht aufweiten, damit die Suche auf die Kante zulaufen kann.
@@ -1623,7 +1627,7 @@ function createVisionCore() {
   const EDGE_REACH = 0.06;                 // so weit reicht ein Streifen über die Ecken hinaus
   const EDGE_VIEW = 512;                   // Seitenlänge des quadratischen Ausschnitts
   const EDGE_COVER = 8;                    // höchstens so viele Schritte rückt eine gewölbte Seite nach außen
-  const EDGE_SPARE = 0.25;                 // kleine Zugabe, Text geht vor
+  const EDGE_SPARE = 1.25;                 // kleine Zugabe, Text geht vor
   const INNER_SHIFT = 35;                  // so weit rückt der Streifen für die Suche nach innen
   const INNER_LIMIT = 55;                  // Spalten ab hier gehören zur äußeren Kante
   const INNER_SCORE = -2.2;                // ab dieser Übereinstimmung gilt die innere Kante
@@ -2068,6 +2072,7 @@ function createVisionCore() {
       const { scores } = best;
       page.features.push((scores[0] + scores[1] + scores[2] + scores[3]) / 4, Math.min(...scores), 1 - sharedArea(start, best.corners), unity);
       page.confidence = estimateConfidence(page.features);
+      page.shown = estimateConfidence(page.features, DISPLAY_WEIGHTS);
     }
 
     // Zwischen zwei losen Blättern bleibt ein Spalt, Buchseiten stoßen am Falz aneinander.
@@ -2075,7 +2080,7 @@ function createVisionCore() {
     let confidence = Math.min(...chosen.map((page) => page.confidence));
     // Möglicher, aber nicht sicherer Falz in der Mitte: schneiden, aber zum Prüfen markieren.
     const { line } = found;
-    if (line && !found.isBook && line.score > 0.3 && line.balance > 0.35) confidence = Math.min(confidence, 0.65);
+    if (line && !found.isBook && line.score > 0.3 && line.balance > 0.35) confidence = Math.min(confidence, 0.6);
     const loose = gap > GAP_LIMIT || (pages.length === 2 && isTableBetween(pages[0].corners, pages[1].corners, image));
     const result = chosen.map((page) => page.refined.map(toShare));
     if (found.rival > RIVAL_LIMIT || loose) {
@@ -2092,6 +2097,8 @@ function createVisionCore() {
       return { ...uncut("several", Math.min(confidence, 0.39), [result.slice(0, 1)]), sheets: sheets.length > 1 ? sheets : [] };
     }
     if (confidence < 0.4) return uncut("unsure", confidence, [result.slice(0, 1)]);
+    const doubtful = line && !found.isBook && line.score > 0.3 && line.balance > 0.35;
+    confidence = clamp(Math.min(...chosen.map((page) => page.shown)), 0.41, doubtful ? 0.6 : 1);
 
     // Erst der zweitbeste Rahmen, dann die andere Lesart des Falzes.
     const suggestions = chosen.map(({ second, other, inner }) => {
@@ -2303,9 +2310,9 @@ function createVisionCore() {
   }
 
   /** Wahrscheinlichkeit, dass der Zuschnitt stimmt; an von Hand geprüften Fotos eingestellt. */
-  function estimateConfidence(features) {
+  function estimateConfidence(features, weights = CONFIDENCE_WEIGHTS) {
     let sum = 0;
-    for (let i = 0; i < features.length; i++) sum += features[i] * CONFIDENCE_WEIGHTS[i];
+    for (let i = 0; i < features.length; i++) sum += features[i] * weights[i];
     return 1 / (1 + Math.exp(-sum));
   }
 

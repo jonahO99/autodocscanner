@@ -10,7 +10,7 @@ RANGES={
 fonts=''.join('@font-face { font-family: "%s"; font-weight: 200 900; src: url(data:font/woff2;base64,%s) format("woff2"); unicode-range: %s; }\n'%('Source Serif 4',b64(f'schrift/{k}-wght-normal.woff2'),v) for k,v in RANGES.items())
 fonts+='@font-face { font-family: "Flauve Schriftzug"; font-weight: 700; src: url(data:font/woff2;base64,%s) format("woff2"); }\n'%b64('schrift/unbounded-flauve.woff2')
 css=r('style.css').replace('/* @@FONTS@@ */',fonts)
-for n in ('laptop','traurig','schlafen','logo','morgens','sitzen','suchen','bringen','rennen'): css=css.replace(f'@@{n}@@','data:image/png;base64,'+b64(f'hund/{n}.png'))
+for n in ('laptop','traurig','schlafen','logo','morgens','suchen','bringen','rennen'): css=css.replace(f'@@{n}@@','data:image/png;base64,'+b64(f'hund/{n}.png'))
 h='''<!DOCTYPE html>
 <html lang="de">
 <head>
