@@ -404,6 +404,15 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
 
 /* Texterkennung */
 .window.languages[open] { grid-template-columns: minmax(0, 1fr); }
+.window .about { padding-bottom: 0; max-height: calc(100dvh - 32px); -webkit-overflow-scrolling: touch; }
+.about .window-actions { position: sticky; bottom: 0; padding: 14px 0 18px; background: var(--surface); }
+.about h2:focus { outline: 0; }
+.about h3 { margin-top: 24px; font-size: 17px; }
+.about p { margin-top: 10px; line-height: 1.45; }
+.about details { border-bottom: 0.5px solid var(--line); }
+.about summary { padding: 11px 0; min-height: 44px; cursor: pointer; }
+.about summary .muted { display: block; font-size: 13.5px; }
+.about pre { margin: 0 0 14px; font: 12px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .window.languages { width: min(620px, calc(100vw - 32px)); }
 .language-list { flex: 1 1 260px; min-height: 120px; max-height: 40dvh; margin-top: 16px; overflow-y: auto; -webkit-overflow-scrolling: touch; display: grid; grid-template-columns: 1fr 1fr; column-gap: 44px; align-content: start; }
 .language { display: flex; align-items: center; justify-content: space-between; min-height: 48px; text-align: left; }

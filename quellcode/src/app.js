@@ -692,6 +692,7 @@ const Store = (() => {
 (() => {
   "use strict";
 
+  const GOOD_SHARE = 0.33;        // darunter ist erkannter Text geraten und nicht gelesen
   const BLURRY_BELOW = 0.5;       // Schärfe, unter der Schrift sichtbar verwaschen ist
   const MISSING_ABOVE = 0.7;       // ab hier ist im Foto wahrscheinlich Text abgeschnitten
   const PROOF_SOURCE_SIDE = 1800; // Auflösung für Erkennung und Vorschau
@@ -757,6 +758,8 @@ const Store = (() => {
   const lookOf = (page) => page.look || page.scan.look;
   const sameLook = (a, b) => a.mode === b.mode && a.brightness === b.brightness &&
     a.contrast === b.contrast && a.soften === b.soften;
+  /** Erkannter Text einer Seite. Zeichensalat zählt nicht, außer man hat ihn sich anzeigen lassen. */
+  const textOf = (page) => (page.text && !page.text.garbled ? page.text.value : "");
   const flattenOf = (page) => (page.flatten === null ? page.scan.flatten : page.flatten);
   const isUsable = (page) => page.status === "done" || page.status === "review";
 
@@ -895,6 +898,8 @@ const Store = (() => {
       look: null,
       flatten: null,      // eigene Einstellung zum Glattziehen, null = wie der Stapel
       bend: null,         // gemessene Wölbung, null = Seite ist flach
+      trim: null,         // Schnitt gegen Tischstreifen am Rand, null = nichts zu schneiden
+      handmade: false,    // Ecken von Hand gezogen: Dann wird nicht nachgeschnitten
       proof: null,        // entzerrt, ungefiltert (JPEG)
       plan: null,
       picture: null,      // die Kachel als JPEG
@@ -975,7 +980,7 @@ const Store = (() => {
   const saver = (() => {
     // Diese Angaben einer Seite wandern in die Ablage. Bilder stehen daneben als ArrayBuffer.
     const KEPT = ["photoId", "error", "note", "suggestions", "sheets", "warnings", "warned", "reported", "turn", "before", "corners",
-      "spreadIndex", "adjusted", "checked", "rotation", "format", "kind", "size", "look", "flatten", "bend", "plan", "text", "bytes"];
+      "spreadIndex", "adjusted", "checked", "rotation", "format", "kind", "size", "look", "flatten", "bend", "trim", "handmade", "plan", "text", "bytes"];
     const waiting = new Set();
     const savedPhotos = new Set();
     const photoJobs = new Map();
@@ -1034,7 +1039,7 @@ const Store = (() => {
         order: pages.map((page) => page.id), count: pages.length,
         review: pages.filter((page) => page.status === "review").length,
         bytes: pages.reduce((sum, page) => sum + (page.bytes || 0) + (page.proof ? page.proof.size : 0) + (page.picture ? page.picture.size : 0), 0),
-        words: pages.map((page) => (page.text ? page.text.value : "")).join(" ").slice(0, 200000)
+        words: pages.map(textOf).join(" ").slice(0, 200000)
       };
       const content = JSON.stringify([entry.look, entry.flatten, entry.spread, entry.sized, entry.order]);
       const altered = target.savedContent !== undefined && (target.savedContent !== content || records.some((r) => contentOf(r.data) !== r.page.savedContent));
@@ -1121,6 +1126,8 @@ const Store = (() => {
         if (!record) continue;
         const page = createPage(null, record.photoId, target);
         for (const key of KEPT) if (record[key] !== undefined) page[key] = record[key];
+        // Scans aus älteren Versionen: Was von Hand geändert wurde, bleibt genau so.
+        if (record.handmade === undefined) page.handmade = Boolean(record.adjusted);
         page.id = record.id;
         page.status = record.status;
         if (record.proof) page.proof = new Blob([record.proof], { type: "image/jpeg" });
@@ -1359,7 +1366,7 @@ const Store = (() => {
     const matches = shownScans().filter((entry) => {
       if (folderFilter ? entry.folder !== folderFilter : !FILTERS[filter].test(entry)) return false;
       if (words.length === 0) return true;
-      const text = `${entry.name} ${entry.folder} ${entry.pages ? entry.pages.map((page) => (page.text ? page.text.value : "")).join(" ") : entry.words}`.toLocaleLowerCase("de");
+      const text = `${entry.name} ${entry.folder} ${entry.pages ? entry.pages.map(textOf).join(" ") : entry.words}`.toLocaleLowerCase("de");
       return words.every((word) => text.includes(word));
     });
     return sortedBy() === "name" ? matches.sort((a, b) => a.name.localeCompare(b.name, "de", { numeric: true })) : matches;
@@ -1544,6 +1551,49 @@ const Store = (() => {
     popups.toggle($("settings-panel"), $("settings-button"));
   };
   $("settings-button").addEventListener("click", openSettings);
+
+  /* ---------- Über Flauve: Datenschutz und Lizenzen ---------- */
+
+  const LICENCES = [
+    { name: "Texterkennung: Tesseract", licence: "Apache-Lizenz 2.0", file: "Texterkennung-Apache-2.0.txt" },
+    { name: "Bibliotheken der Texterkennung", licence: "Leptonica, libpng, libjpeg und andere", file: "Texterkennung-Bibliotheken.txt" },
+    { name: "Schrift: Source Serif 4", licence: "SIL OFL 1.1", file: "Source-Serif-4-OFL-1.1.txt" },
+    { name: "Schriftzug: Unbounded", licence: "SIL OFL 1.1", file: "Unbounded-OFL-1.1.txt" },
+    { name: "Schrift in Text-PDFs: Liberation Sans", licence: "SIL OFL 1.1", file: "Schrift-OFL-1.1.txt" },
+    { name: "Blatterkennung", licence: "selbst trainiert, unter anderem mit Fotos aus Open Images", file: "Blattmodell-Trainingsdaten.txt" }
+  ];
+
+  $("about-button").addEventListener("click", () => {
+    popups.close();
+    // Die Lizenztexte erscheinen im Fenster. Ein Link würde die App vom Home-Bildschirm verlassen.
+    $("about-licences").replaceChildren(...LICENCES.map(({ name, licence, file }) => {
+      const entry = document.createElement("details");
+      const title = document.createElement("summary");
+      const note = document.createElement("span");
+      const text = document.createElement("pre");
+      title.textContent = name;
+      note.className = "muted";
+      note.textContent = licence;
+      title.append(note);
+      entry.append(title, text);
+      entry.addEventListener("toggle", async () => {
+        if (!entry.open || text.textContent) return;
+        try {
+          const response = await fetch(`lizenzen/${file}`);
+          if (!response.ok) throw new Error(String(response.status));
+          text.textContent = await response.text();
+        } catch (error) {
+          text.textContent = "Der Lizenztext lässt sich gerade nicht laden.";
+        }
+      });
+      return entry;
+    }));
+    $("about-dialog").showModal();
+    $("about-title").focus();
+    $("about-dialog").querySelector(".window-body").scrollTop = 0;
+  });
+  $("about-close").addEventListener("click", () => $("about-dialog").close());
+
   $("name-hint").addEventListener("click", () => { openSettings(); $("user-name").focus(); });
   $("user-name").addEventListener("input", (event) => {
     SETTINGS.write("name", event.target.value.trim() || null);
@@ -1916,10 +1966,12 @@ const Store = (() => {
     for (const { plan, pixels } of proofs) pictures.push(await Images.toJpeg(pixels, plan.width, plan.height, 0.93));
     for (let i = 0; i < targets.length; i++) {
       const target = targets[i];
-      const { corners, bend, plan, kind } = proofs[i];
+      const { corners, bend, trim, plan, kind } = proofs[i];
       target.first = true;
       target.corners = corners;
       target.bend = bend;
+      target.trim = trim;
+      target.handmade = false;
       target.kind = kind;
       target.spreadIndex = proofs.length > 1 ? i : -1;
       target.suggestions = (detection.suggestions && detection.suggestions[i]) || [];
@@ -1944,6 +1996,7 @@ const Store = (() => {
     const [next, ...later] = page.suggestions;
     page.suggestions = [...later, page.corners];
     page.corners = next;
+    page.handmade = false;
     page.turn = (page.turn + 1) % (page.suggestions.length + 1);
     page.status = page.turn ? "done" : page.before.status;
     page.note = page.turn ? "" : page.before.note;
@@ -2027,11 +2080,12 @@ const Store = (() => {
       const source = await Images.readPixels(await photoOf(page), PROOF_SOURCE_SIDE);
       const result = await Engine.run("proof", {
         ...source, corners: page.corners, rotation: page.rotation, format: page.format,
-        dpi: PROOF_DPI, flatten: flattenOf(page), shape: page.size === "auto" ? undefined : shapeOf(page.size)
+        dpi: PROOF_DPI, flatten: flattenOf(page), shape: page.size === "auto" ? undefined : shapeOf(page.size), tidy: !page.handmade
       });
       page.kind = result.kind;
       page.plan = result.plan;
       page.bend = result.bend;
+      page.trim = result.trim;
       page.proof = await Images.toJpeg(result.pixels, result.plan.width, result.plan.height, 0.93);
     }
     await refreshThumbnail(page);
@@ -2040,7 +2094,7 @@ const Store = (() => {
   async function refreshThumbnail(page) {
     const version = page.version;
     const source = await Images.readPixels(page.proof, 640);
-    const result = await Engine.run("look", { ...source, look: { ...lookOf(page) } });
+    const result = await Engine.run("look", { ...source, look: { ...lookOf(page) }, trim: page.trim, rotation: page.rotation });
     const blob = await Images.toJpeg(result.pixels, result.width, result.height, 0.86);
     if (page.thumbnail) URL.revokeObjectURL(page.thumbnail);
     page.picture = blob;
@@ -2080,10 +2134,45 @@ const Store = (() => {
     return item;
   }
 
+  /**
+   * Wie viele Vierteldrehungen fehlen, bis die Schrift aufrecht steht? 0 = steht richtig oder unbekannt.
+   * Die Texterkennung merkt sich die Richtung unabhängig davon, wie die Seite gerade gedreht ist.
+   */
+  function turnsNeeded(page) {
+    const { text } = page;
+    if (!text || text.upright === undefined || text.upright === null || !isCurrentText(page)) return 0;
+    return (text.upright - page.rotation + 4) % 4;
+  }
+
+  /** Gehört der erkannte Text noch zu diesem Zuschnitt? Drehen und Format ändern daran nichts. */
+  const textFrame = (page) => JSON.stringify([page.corners, page.bend]);
+  function isCurrentText(page) {
+    if (!page.text) return false;
+    if (page.text.frame) return page.text.frame === textFrame(page);
+    try { // gespeichert von einer älteren Version: [Ecken, Drehung, Format, Wölbung, Sprachen]
+      const [corners, , , bend] = JSON.parse(page.text.key);
+      return JSON.stringify([corners, bend]) === textFrame(page);
+    } catch (error) {
+      return false;
+    }
+  }
+
+  /** Stellt die Seite so, wie die Texterkennung sie lesen konnte. */
+  function turnUpright(page) {
+    const turns = turnsNeeded(page);
+    if (!turns) return;
+    page.adjusted = true;
+    page.rotation = (page.rotation + turns) % 4;
+    if (turns % 2) page.format = turnedFormat(page.format);
+    touch(page, true);
+    updateTile(page);
+  }
+
   /** Was unter der Seite steht, wenn sie Aufmerksamkeit braucht. */
   function flagOf(page) {
     if (page.status === "error") return "Nicht lesbar";
     if (page.status === "review") return "Bitte prüfen";
+    if (page.status === "done" && turnsNeeded(page)) return turnsNeeded(page) === 2 ? "Steht kopf" : "Liegt quer";
     if (page.status === "done" && !page.checked && page.warnings.length) return page.warnings.map((text) => SHORT_WARNING[text]).join(", ");
     return "";
   }
@@ -2138,6 +2227,7 @@ const Store = (() => {
     menuItem("left").disabled = index === 0;
     menuItem("right").disabled = index === scan.pages.length - 1;
     menuItem("rotate").disabled = !isUsable(page);
+    menuItem("upright").hidden = !(isUsable(page) && turnsNeeded(page));
     // Den Vorschlag gibt es nur, wo die Erkennung unsicher war.
     const suggestion = menuItem("suggestion");
     suggestion.hidden = !(isUsable(page) && page.suggestions.length && (page.status === "review" || page.turn));
@@ -2161,6 +2251,7 @@ const Store = (() => {
     if (action === "left") movePage(page, -1);
     if (action === "right") movePage(page, 1);
     if (action === "rotate") rotatePage(page);
+    if (action === "upright") turnUpright(page);
     if (action === "delete") deletePages([page]);
     if (action === "select") startSelecting(page);
   });
@@ -2778,6 +2869,7 @@ const Store = (() => {
         size: page.size,
         look: { ...lookOf(page) },
         flatten: flattenOf(page),
+        handmade: page.handmade,
         suggestions: page.suggestions.map((corners) => corners.map((c) => ({ ...c })))
       };
       $("editor-suggestion").hidden = !draft.suggestions.length;
@@ -2856,6 +2948,7 @@ const Store = (() => {
       const geometryChanged = draft.flatten !== flattenOf(page) || draft.rotation !== page.rotation || draft.format !== page.format || draft.size !== page.size ||
         draft.corners.some((c, i) => c.x !== page.corners[i].x || c.y !== page.corners[i].y);
       page.corners = draft.corners;
+      page.handmade = draft.handmade;
       page.suggestions = draft.suggestions;
       page.sheets = [];
       page.turn = 0;
@@ -2972,7 +3065,8 @@ const Store = (() => {
             dpi: drag ? 56 : 84,
             look: { ...draft.look },
             shape: shapeOf(draft.size === "auto" ? page.kind : draft.size),
-            flatten: draft.flatten && !drag // beim Ziehen zählt das Tempo
+            flatten: draft.flatten && !drag, // beim Ziehen zählt das Tempo
+            tidy: !draft.handmade
           });
           if (result && mySession === session) {
             Images.draw($("editor-preview"), result.pixels, result.plan.width, result.plan.height);
@@ -3005,6 +3099,7 @@ const Store = (() => {
       next[index] = { x: Math.max(0, Math.min(1, x)), y: Math.max(0, Math.min(1, y)) };
       if (!isConvex(next)) return;
       draft.corners = next;
+      draft.handmade = true;
       drawOverlay();
       requestPreview();
     }
@@ -3122,6 +3217,7 @@ const Store = (() => {
       });
       if (!isConvex(corners)) return;
       draft.corners = corners;
+      draft.handmade = true;
       layout();
       requestPreview();
     }
@@ -3130,6 +3226,7 @@ const Store = (() => {
     $("editor-widen").addEventListener("click", () => shiftSides(1));
     $("editor-full").addEventListener("click", () => {
       draft.corners = FULL_FRAME.map((c) => ({ ...c }));
+      draft.handmade = true;
       layout();
       requestPreview();
     });
@@ -3138,6 +3235,7 @@ const Store = (() => {
       const [next, ...later] = draft.suggestions;
       draft.suggestions = [...later, draft.corners];
       draft.corners = next;
+      draft.handmade = false;
       layout();
       requestPreview();
     });
@@ -3152,6 +3250,7 @@ const Store = (() => {
           return;
         }
         draft.corners = result.pages[Math.min(Math.max(0, page.spreadIndex), result.pages.length - 1)];
+        draft.handmade = false;
         setRemark("");
         layout();
         requestPreview();
@@ -3258,7 +3357,7 @@ const Store = (() => {
       const source = await Images.readPixels(await photoOf(page), 8192);
       const output = await Engine.run("render", {
         ...source, corners: page.corners, rotation: page.rotation, format: page.format,
-        dpi: packed ? settings.bitDpi : settings.dpi, look, packed, bend: page.bend, shape: shapeOf(sizeOf(page))
+        dpi: packed ? settings.bitDpi : settings.dpi, look, packed, bend: page.bend, trim: page.trim, shape: shapeOf(sizeOf(page))
       });
       const { width, height, landscape, isA4 } = output.plan;
       const data = packed
@@ -3374,7 +3473,7 @@ const Store = (() => {
         const source = await Images.readPixels(await photoOf(page), 8192);
         const output = await Engine.run("render", {
           ...source, corners: page.corners, rotation: page.rotation, format: page.format,
-          dpi: 150, look: { ...lookOf(page) }, bend: page.bend, shape: shapeOf(sizeOf(page))
+          dpi: 150, look: { ...lookOf(page) }, bend: page.bend, trim: page.trim, shape: shapeOf(sizeOf(page))
         });
         const image = await Images.toJpeg(output.pixels, output.plan.width, output.plan.height, 0.85);
         if (result !== current) return;
@@ -3432,6 +3531,10 @@ const Store = (() => {
     let aborted = false;
     let results = [];
     const imageUrls = [];
+    const PAGE_LIMIT = 20000;   // Millisekunden, danach geht es mit der nächsten Seite weiter
+    const gaveUp = new Map();   // Seiten ohne Ergebnis: "slow" oder "skipped"
+    let unlimited = null;       // Seite, die auf Wunsch ohne Zeitgrenze gelesen wird
+    let skipPage = null;        // bricht die laufende Seite ab
 
     try {
       const saved = JSON.parse(localStorage.getItem("text-languages") || "null");
@@ -3502,31 +3605,100 @@ const Store = (() => {
       setBar("text", done / total);
     }
 
-    const FLIPPED_FORMAT = { auto: "auto", portrait: "landscape", landscape: "portrait" };
+    const isDone = (page) => isCurrentText(page) && JSON.stringify(textLanguages(page)) === JSON.stringify([...languages]);
+    const textLanguages = (page) => page.text.languages || JSON.parse(page.text.key)[4];
 
-    const keyOf = (page) => JSON.stringify([page.corners, page.rotation, page.format, page.bend, [...languages]]);
+    const formatAt = (page, turn) => (turn % 2 ? turnedFormat(page.format) : page.format);
 
-    async function readPage(page, onProgress) {
-      const key = keyOf(page);
-      if (page.text && page.text.key === key) return page.text;
-      const source = await Images.readPixels(await photoOf(page), 8192);
-      let best = null;
-      // Quer oder kopfüber fotografiert: Bei schlechtem Ergebnis werden die anderen Richtungen probiert.
-      for (const turn of [0, 1, 3, 2]) {
-        const output = await Engine.run("render", {
-          width: source.width, height: source.height, pixels: source.pixels.slice(0),
-          corners: page.corners, rotation: (page.rotation + turn) % 4,
-          format: turn % 2 ? FLIPPED_FORMAT[page.format] : page.format,
-          dpi: 300, look: { mode: "text", brightness: 0, contrast: 0 }, upscale: true, bend: page.bend
-        });
-        const image = await Images.toPng(output.pixels, output.plan.width, output.plan.height);
-        const result = await TextEngine.run("recognize", { image, languages: [...languages] }, onProgress);
-        if (aborted) throw new Error("ABORTED");
-        if (!best || result.confidence > best.confidence) best = result;
-        if (best.confidence >= 65) break;
+    /**
+     * Steht die Seite richtig herum? Liest einen kleinen Ausschnitt, zuerst so, wie die Seite liegt.
+     * Nur wenn das nicht klappt, kommen die anderen Richtungen dran. sure = eindeutig.
+     */
+    async function findDirection(page, source, read) {
+      const { size, views } = await Engine.run("probe", {
+        width: source.width, height: source.height, pixels: source.pixels.slice(0),
+        corners: page.corners, rotation: page.rotation, format: page.format, bend: page.bend
+      });
+      const good = [0, 0, 0, 0];
+      for (const turn of [0, 2, 1, 3]) {
+        const image = await Images.toPng(views[turn], size, size);
+        const result = await read(image);
+        good[turn] = result.good;
+        if (turn === 0 && good[0] >= 24 && good[0] >= result.letters * 0.6) return { turn: 0, sure: true };
       }
-      page.text = { key, value: best.text, confidence: best.confidence };
-      return page.text;
+      const turn = good.indexOf(Math.max(...good));
+      const second = Math.max(...good.filter((_, i) => i !== turn));
+      return { turn: good[turn] ? turn : 0, sure: good[turn] >= 12 && good[turn] >= 3 * second };
+    }
+
+    /** Weniger als ein Drittel sicher gelesen: Das ist geraten, nicht gelesen. */
+    const isGarbled = ({ letters, good }) => letters > 0 && good < letters * GOOD_SHARE;
+
+    async function readFully(page, source, turn, read) {
+      const output = await Engine.run("render", {
+        width: source.width, height: source.height, pixels: source.pixels.slice(0),
+        corners: page.corners, rotation: (page.rotation + turn) % 4, format: formatAt(page, turn),
+        dpi: 300, look: { mode: "text", brightness: 0, contrast: 0 }, upscale: true, bend: page.bend
+      });
+      const image = await Images.toPng(output.pixels, output.plan.width, output.plan.height);
+      return { ...await read(image), turn };
+    }
+
+    async function readPage(page, job, onProgress) {
+      // Nach dem Überspringen darf kein neuer Leseauftrag mehr beginnen, auch wenn gerade noch ein Bild berechnet wurde.
+      const check = () => { if (aborted || job.stopped) throw new Error("ABORTED"); };
+      const read = async (image, report) => {
+        check();
+        const result = await TextEngine.run("recognize", { image, languages: [...languages] }, report);
+        check();
+        return result;
+      };
+      const readWhole = (image) => read(image, onProgress);
+      const source = await Images.readPixels(await photoOf(page), 8192);
+      const { turn, sure } = await findDirection(page, source, read);
+      let best = await readFully(page, source, turn, readWhole);
+      let clear = sure;
+      // Wenig Schrift: Der Ausschnitt sagt nichts, also zählt die ganze Seite. Solche Seiten sind schnell gelesen.
+      if (!sure && (best.good < 12 || isGarbled(best))) {
+        for (const other of [2, 1, 3, 0].filter((t) => t !== turn)) {
+          const result = await readFully(page, source, other, readWhole);
+          clear = Math.max(result.good, best.good) >= 12 && Math.max(result.good, best.good) >= 3 * Math.min(result.good, best.good);
+          if (result.good > best.good) best = result;
+          if (best.good >= 12 && !isGarbled(best)) break;
+        }
+      }
+      page.text = {
+        frame: textFrame(page), languages: [...languages], value: best.text, confidence: best.confidence,
+        garbled: isGarbled(best), upright: clear && !isGarbled(best) ? (page.rotation + best.turn) % 4 : null
+      };
+      saver.schedule(page.scan); // sonst wäre der Text nach dem Schließen der App verloren
+    }
+
+    /** Liest eine Seite, höchstens PAGE_LIMIT lang. Wird abgebrochen, startet die Texterkennung für die nächste Seite neu. */
+    async function readInTime(page, onProgress) {
+      if (isDone(page)) return;
+      await TextEngine.run("prepare", { languages: [...languages] });
+      if (aborted) return;
+      const started = performance.now();
+      const slow = setTimeout(() => skipPage && skipPage("slow"), page === unlimited ? 2 ** 31 - 1 : PAGE_LIMIT);
+      const stopped = new Promise((resolve) => { skipPage = resolve; });
+      $("text-skip").disabled = false;
+      const job = { stopped: false };
+      const work = readPage(page, job, onProgress).then(() => null);
+      work.catch(() => undefined); // nach dem Überspringen meldet sich der abgebrochene Auftrag noch einmal
+      try {
+        const reason = await Promise.race([work, stopped]);
+        if (!reason) return;
+        job.stopped = true;
+        gaveUp.set(page, reason);
+        console.info("Texterkennung abgebrochen:", reason, Math.round(performance.now() - started));
+        TextEngine.stop();
+        await work.catch(() => undefined);
+      } finally {
+        clearTimeout(slow);
+        skipPage = null;
+        $("text-skip").disabled = true;
+      }
     }
 
     async function start() {
@@ -3540,15 +3712,16 @@ const Store = (() => {
         await whenIdle();
         const selection = scan.pages.filter(isUsable);
         if (aborted) return;
-        await TextEngine.run("prepare", { languages: [...languages] });
-        results = [];
+        $("text-skip").hidden = selection.length < 2 && !unlimited;
         for (let i = 0; i < selection.length; i++) {
+          const page = selection[i];
           const label = `Seite ${i + 1} von ${selection.length}`;
           progress(i, selection.length, label);
-          const text = await readPage(selection[i], (part) => progress(i + part, selection.length, label));
+          if (!gaveUp.has(page)) await readInTime(page, (part) => progress(i + part, selection.length, label));
           if (aborted) return;
-          results.push({ page: selection[i], number: scan.pages.indexOf(selection[i]) + 1, ...text });
         }
+        results = selection.map((page) => ({ page, number: scan.pages.indexOf(page) + 1 }));
+        for (const page of selection) updateTile(page); // zeigt "Steht kopf" auch im Stapel
         showResults();
       } catch (error) {
         if (aborted) return;
@@ -3557,38 +3730,96 @@ const Store = (() => {
         showStep("form");
       } finally {
         TextEngine.stop();
+        unlimited = null;
         running = false;
         exporting = false;
         pump();
       }
     }
 
+    /** Eine Seite, die zu lange brauchte oder übersprungen wurde, noch einmal ohne Zeitgrenze. */
+    function readAgain(page) {
+      gaveUp.delete(page);
+      unlimited = page;
+      start();
+    }
+
+    function addRemark(column, text, label, action) {
+      const row = document.createElement("div");
+      row.className = "remark-row";
+      const remark = document.createElement("p");
+      remark.className = "remark";
+      remark.textContent = text;
+      row.append(remark);
+      if (label) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "text-button accent";
+        button.textContent = label;
+        button.addEventListener("click", () => action(button));
+        row.append(button);
+      }
+      column.append(row);
+      return row;
+    }
+
+    function fillColumn(column, { page, number }) {
+      column.textContent = "";
+      const reason = gaveUp.get(page);
+      if (reason) {
+        addRemark(column, reason === "slow" ? `Seite ${number} brauchte zu lange und wurde übersprungen.` : `Seite ${number} wurde übersprungen.`,
+          reason === "slow" ? "Ohne Zeitgrenze lesen" : "Jetzt lesen", () => { if (!running && !exporting) readAgain(page); });
+        return;
+      }
+      const { value, garbled, confidence } = page.text;
+      const turns = turnsNeeded(page);
+      if (turns) {
+        const row = addRemark(column, turns === 2 ? `Seite ${number} steht kopf.` : `Seite ${number} liegt quer.`, "Drehen", async () => {
+          turnUpright(page);
+          row.remove();
+          await whenIdle();
+          await sharpenImages(results);
+        });
+      }
+      if (garbled) {
+        addRemark(column, "Auf dieser Seite war kein Text lesbar.", "Trotzdem anzeigen", () => {
+          page.text = { ...page.text, garbled: false, confidence: 0 };
+          saver.schedule(page.scan);
+          fillColumn(column, { page, number });
+          showUsable();
+        });
+        return;
+      }
+      if (value && confidence < 65) addRemark(column, "Schwer lesbar, bitte mit dem Original vergleichen.");
+      const body = document.createElement("div");
+      body.className = value ? "text-body" : "text-body none";
+      body.textContent = value || "Kein gedruckter Text gefunden.";
+      column.append(body);
+    }
+
+    const readable = () => results.filter(({ page }) => !gaveUp.has(page) && textOf(page)).map(({ page }) => textOf(page));
+
+    function showUsable() {
+      const hasText = readable().length > 0;
+      $("text-save").disabled = !hasText;
+      $("text-copy").disabled = !hasText;
+    }
+
     function showResults() {
       const list = $("text-results");
       list.textContent = "";
-      for (const { page, number, value, confidence } of results) {
+      for (const result of results) {
         const section = document.createElement("section");
         const image = document.createElement("img");
         image.className = "paper";
-        image.alt = `Seite ${number}`;
-        image.src = page.thumbnail;
+        image.alt = `Seite ${result.number}`;
+        image.src = result.page.thumbnail;
         const column = document.createElement("div");
-        if (value && confidence < 65) {
-          const remark = document.createElement("p");
-          remark.className = "remark";
-          remark.textContent = "Schwer lesbar, bitte mit dem Original vergleichen.";
-          column.append(remark);
-        }
-        const body = document.createElement("div");
-        body.className = value ? "text-body" : "text-body none";
-        body.textContent = value || "Kein gedruckter Text gefunden.";
-        column.append(body);
+        fillColumn(column, result);
         section.append(image, column);
         list.append(section);
       }
-      const hasText = results.some((result) => result.value);
-      $("text-save").disabled = !hasText;
-      $("text-copy").disabled = !hasText;
+      showUsable();
       showStep("done");
       list.scrollTop = 0;
       showPosition();
@@ -3601,7 +3832,7 @@ const Store = (() => {
       for (let i = 0; i < current.length; i++) {
         const { page } = current[i];
         const source = await Images.readPixels(page.proof, 1600);
-        const result = await Engine.run("look", { ...source, look: { ...lookOf(page) } });
+        const result = await Engine.run("look", { ...source, look: { ...lookOf(page) }, trim: page.trim, rotation: page.rotation });
         const blob = await Images.toJpeg(result.pixels, result.width, result.height, 0.86);
         if (results !== current || !dialog.open) return;
         const url = URL.createObjectURL(blob);
@@ -3629,7 +3860,7 @@ const Store = (() => {
       $("text-save").disabled = true;
       try {
         const name = exporter.cleanName(`${nameOfScan()} Text`);
-        const texts = results.filter((result) => result.value).map((result) => result.value);
+        const texts = readable();
         const blob = await PdfWriter.buildText(texts, name.replace(/\.pdf$/, ""));
         dialog.close();
         exporter.deliver(blob, name, texts.length);
@@ -3639,7 +3870,7 @@ const Store = (() => {
     }
 
     async function copy() {
-      const text = results.map((result) => result.value).filter(Boolean).join("\n\n");
+      const text = readable().join("\n\n");
       try {
         await navigator.clipboard.writeText(text);
         $("text-copy").textContent = "Kopiert";
@@ -3652,6 +3883,7 @@ const Store = (() => {
     function abort() {
       if (!running) return;
       aborted = true;
+      if (skipPage) skipPage("skipped");
       TextEngine.stop();
     }
 
@@ -3659,8 +3891,10 @@ const Store = (() => {
       if (running || exporting) showToast("Der vorherige Vorgang wird noch beendet. Bitte gleich noch einmal tippen.");
       else open();
     });
-    $("text-start").addEventListener("click", start);
-    $("text-form").addEventListener("submit", (event) => { event.preventDefault(); start(); });
+    const begin = () => { gaveUp.clear(); start(); };
+    $("text-start").addEventListener("click", begin);
+    $("text-form").addEventListener("submit", (event) => { event.preventDefault(); begin(); });
+    $("text-skip").addEventListener("click", () => { if (skipPage) skipPage("skipped"); });
     $("text-cancel").addEventListener("click", () => dialog.close());
     $("text-abort").addEventListener("click", () => { abort(); dialog.close(); });
     $("text-close").addEventListener("click", () => dialog.close());

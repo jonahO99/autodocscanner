@@ -110,6 +110,7 @@
 <div class="popup menu" id="page-menu" role="menu" hidden>
   <button type="button" role="menuitem" data-action="suggestion" class="accent"></button>
   <button type="button" role="menuitem" data-action="sheets" class="accent" hidden></button>
+  <button type="button" role="menuitem" data-action="upright" class="accent" hidden>Aufrecht drehen</button>
   <button type="button" role="menuitem" data-action="left">Nach vorn</button>
   <button type="button" role="menuitem" data-action="right">Nach hinten</button>
   <button type="button" role="menuitem" data-action="rotate">Drehen</button>
@@ -133,6 +134,7 @@
   <p class="muted" id="archive-usage"></p>
   <p class="muted" id="offline-state" role="status" hidden></p>
   <p class="muted">Version vom @@STAND@@</p>
+  <button class="text-button" id="about-button" type="button">Über Flauve</button>
 </div>
 <div class="popup adjust" id="adjust-panel" role="group" aria-label="Alle Seiten anpassen" hidden>
   <label class="slider"><span class="slider-label">Helligkeit <output id="batch-brightness-value">0</output></span><input id="batch-brightness" type="range" min="-100" max="100" value="0"></label>
@@ -261,6 +263,20 @@
   </form>
 </dialog>
 
+<dialog class="window languages" id="about-dialog" aria-labelledby="about-title">
+  <div class="window-body about">
+    <h2 id="about-title" tabindex="-1">Über Flauve</h2>
+    <h3>Datenschutz</h3>
+    <p>Flauve arbeitet nur auf deinem Gerät. Fotos, Scans, erkannter Text und dein Name werden nirgendwohin übertragen. Es gibt kein Konto, keine Werbung, keine Cookies und keine Auswertung deiner Nutzung.</p>
+    <p>Gespeichert werden Scans und Einstellungen im Speicher dieser App auf dem Gerät. Löschst du einen Scan, ist er weg. Löschst du die App oder ihre Websitedaten, sind alle Scans weg. Eine Sicherungskopie gibt es nicht, sichere Wichtiges deshalb als PDF.</p>
+    <p>Die Kamera läuft nur, solange du aufnimmst. Teilst oder sicherst du ein PDF, bestimmst du selbst, wohin es geht.</p>
+    <p>Beim ersten Öffnen, bei Updates und beim Laden weiterer Sprachen holt das Gerät die App-Dateien von GitHub Pages (GitHub, Inc., USA). GitHub speichert dabei nach eigenen Angaben die IP-Adresse zur Sicherheit. Einzelheiten stehen in der Datenschutzerklärung von GitHub: docs.github.com, „GitHub General Privacy Statement“.</p>
+    <h3>Verwendete Bestandteile</h3>
+    <div id="about-licences"></div>
+    <div class="window-actions"><button class="button" id="about-close" type="button">Fertig</button></div>
+  </div>
+</dialog>
+
 <dialog class="window languages" id="text-dialog" aria-labelledby="text-title">
   <form class="window-body" id="text-form" method="dialog">
     <h2 id="text-title">Text erkennen</h2>
@@ -275,6 +291,7 @@
     <h2>Text wird gelesen</h2>
     <p class="muted" id="text-label" role="status"></p>
     <div class="track" id="text-track" role="progressbar" aria-label="Texterkennung" aria-valuemin="0" aria-valuemax="100"><div id="text-bar"></div></div>
+    <button class="text-button accent" id="text-skip" type="button" disabled>Seite überspringen</button>
     <button class="text-button" id="text-abort" type="button">Abbrechen</button>
   </div>
   <div class="text-done" id="text-done" hidden>

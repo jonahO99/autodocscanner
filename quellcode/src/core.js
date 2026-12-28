@@ -1541,6 +1541,69 @@ function createVisionCore() {
     return { ...rate(quad), rate };
   }
 
+  /**
+   * Wo die Linie den Rahmen des ganzen Blatts kreuzt. offCentre: größter Abstand von der Seitenmitte
+   * (0 = genau mittig), aspect: Länge der gekreuzten zu den anderen beiden Seiten, ends: wie deutlich
+   * das Modell den Falz noch kurz vor den Rändern sieht. null = die Linie läuft über Eck.
+   */
+  function crossSheet(line, quad, { size, fold, pixelWidth, pixelHeight }) {
+    const { nx, ny, offset } = line;
+    const cuts = [];
+    for (let i = 0; i < 4; i++) {
+      const a = quad[i], b = quad[(i + 1) % 4];
+      const da = a.x * nx + a.y * ny - offset, db = b.x * nx + b.y * ny - offset;
+      if (da * db >= 0) continue;
+      const share = da / (da - db);
+      const x = a.x + share * (b.x - a.x), y = a.y + share * (b.y - a.y);
+      cuts.push({ side: i, share, along: y * nx - x * ny });
+    }
+    if (cuts.length !== 2 || cuts[1].side - cuts[0].side !== 2) return null;
+    const lengths = quad.map((p, i) => {
+      const q = quad[(i + 1) % 4];
+      return Math.hypot((q.x - p.x) * pixelWidth, (q.y - p.y) * pixelHeight);
+    });
+    const [first, second] = cuts.map((cut) => cut.side);
+    const from = Math.min(cuts[0].along, cuts[1].along), to = Math.max(cuts[0].along, cuts[1].along);
+    const zone = 0.12 * (to - from);
+    const step = Math.abs(nx) > Math.abs(ny) ? 1 : size;
+    const strength = (start, end) => {
+      let sum = 0, count = 0;
+      for (let t = Math.ceil(start); t <= end; t++) {
+        const x = Math.round(nx * offset - ny * t), y = Math.round(ny * offset + nx * t);
+        if (x < 1 || y < 1 || x >= size - 1 || y >= size - 1) continue;
+        const i = y * size + x;
+        sum += Math.max(fold[i], fold[i - step], fold[i + step]);
+        count++;
+      }
+      return count ? sum / count : 0;
+    };
+    return {
+      offCentre: Math.max(...cuts.map((cut) => Math.abs(cut.share - 0.5))),
+      aspect: (lengths[first] + lengths[second]) / Math.max(1e-6, lengths[(first + 1) % 4] + lengths[(second + 1) % 4]),
+      ends: Math.min(strength(from, from + zone), strength(to - zone, to))
+    };
+  }
+
+  /**
+   * Ist die Linie ein Buchfalz? Beide Buchseiten sind gleich breit, ein Falz trifft den Rand
+   * also oben wie unten in der Mitte. Ein Kabel, ein Stift oder eine Schattenkante tut das kaum.
+   * Nur wenn eine Buchseite größtenteils außerhalb des Fotos liegt, sind die Hälften ungleich.
+   */
+  function isFold(line, cut, maps) {
+    const centred = cut && cut.offCentre < 0.09;
+    // Schwächere Linien sind meist Knicke, Bildränder oder aufeinanderliegende Zettel.
+    if (line.share > 0.7 && line.balance > 0.1 && line.score > 0.74 &&
+        (centred || line.score > 0.88 || line.balance < 0.3)) return true;
+    if (!centred) return false;
+    // Schwächer, aber auf ganzer Länge und in der Mitte: ebenfalls ein Falz.
+    if (line.share > 0.95 && line.score > 0.55) return true;
+    // Flach aufgeschlagen ist der Falz kaum zu sehen. Dafür liegen Bücher quer im Bild, der Falz senkrecht
+    // und genau mittig; waagerechte Linien in der Mitte gehören meist zur Gestaltung einer Seite.
+    const upright = Math.abs(line.ny) * maps.pixelWidth < Math.abs(line.nx) * maps.pixelHeight;
+    return upright && cut.offCentre < 0.055 && cut.aspect > 1.1 && cut.aspect < 2 && line.paper > 0.95 &&
+      (line.score > 0.5 || (line.score > 0.35 && cut.ends > 0.35));
+  }
+
   /** Liefert die Seiten in Bildanteilen samt Kennzahlen für die Sicherheit. */
   function locateSheets(maps) {
     const { size, sheet, edge, fold } = maps;
@@ -1566,12 +1629,6 @@ function createVisionCore() {
     }
     const line = findFold(fold, sheet, inside, size);
     const whole = inside;
-    // Schwächere Linien sind meist Knicke, Bildränder oder aufeinanderliegende Zettel.
-    const isBook = Boolean(line && ((line.share > 0.7 && line.balance > 0.1 && line.score > 0.74) ||
-      // Schwächer, aber auf ganzer Länge und in der Mitte: ebenfalls ein Falz.
-      (line.share > 0.95 && line.balance > 0.25 && line.score > 0.55)));
-    // In der Mitte geteilt, aber ohne durchgehendes Papier: zwei lose Blätter dicht nebeneinander.
-    if (line && !isBook && line.score > 0.45 && line.balance > 0.3 && line.paper < 0.91) rival = 1;
     // Karten leicht aufweiten, damit die Suche auf die Kante zulaufen kann.
     const near = (map, i) => Math.max(map[i], 0.8 * Math.max(map[i - 1], map[i + 1], map[i - size], map[i + size]));
     // sign: 0 = die ganze Fläche, -1 und 1 = die Hälften links und rechts vom Falz.
@@ -1596,10 +1653,15 @@ function createVisionCore() {
       const start = encloseWithQuad(mask, size);
       return start && { ...fitQuad(start, weights, lines, size), area, side: sign };
     };
-    const pages = (isBook ? [-1, 1] : [0]).map((sign) => outlinePage(sign)).filter(Boolean);
+    const single = outlinePage(0);
+    const cut = line && single ? crossSheet(line, single.quad, maps) : null;
+    const isBook = Boolean(line && isFold(line, cut, maps));
+    // In der Mitte geteilt, aber ohne durchgehendes Papier: zwei lose Blätter dicht nebeneinander.
+    if (line && !isBook && line.score > 0.45 && line.balance > 0.3 && line.paper < 0.91) rival = 1;
+    const pages = (isBook ? [outlinePage(-1), outlinePage(1)] : [single]).filter(Boolean);
     // Die andere Lesart: bei einem Falz das ganze Blatt, bei einem möglichen Falz die Hälften.
     const canSplit = !isBook && line && line.score > 0.2 && line.balance > 0.25;
-    const otherwise = (isBook ? [0] : canSplit ? [-1, 1] : []).map((sign) => outlinePage(sign)).filter(Boolean);
+    const otherwise = (isBook ? [single] : canSplit ? [outlinePage(-1), outlinePage(1)] : []).filter(Boolean);
     if (pages.length === 0) return null;
     // Liegen mehrere Blätter im Bild, gibt es auf Wunsch einen Rahmen für jedes.
     const outlineSheets = () => {
@@ -2005,7 +2067,7 @@ function createVisionCore() {
       ({ corners: fullFrame, pages: [fullFrame], suggestions, confidence, found: false, reason });
 
     const { maps, area } = inspectPhoto(rgba, width, height);
-    const found = locateSheets(maps);
+    const found = locateSheets({ ...maps, pixelWidth: area.w * width, pixelHeight: area.h * height });
     if (!found) return uncut("none", 0);
 
     const image = downscale(rgba, width, height, DETECTION_SIZE);
@@ -2098,7 +2160,8 @@ function createVisionCore() {
     }
     if (confidence < 0.4) return uncut("unsure", confidence, [result.slice(0, 1)]);
     const doubtful = line && !found.isBook && line.score > 0.3 && line.balance > 0.35;
-    confidence = clamp(Math.min(...chosen.map((page) => page.shown)), 0.41, doubtful ? 0.6 : 1);
+    const stacked = !found.isBook && liesOnPapers(rgba, width, height, result[0]);
+    confidence = clamp(Math.min(...chosen.map((page) => page.shown)), 0.41, doubtful || stacked ? 0.6 : 1);
 
     // Erst der zweitbeste Rahmen, dann die andere Lesart des Falzes.
     const suggestions = chosen.map(({ second, other, inner }) => {
@@ -2109,6 +2172,46 @@ function createVisionCore() {
       return list.map((corners) => corners.map(toShare));
     });
     return { corners: result[0], pages: result, suggestions, confidence, found: true, reason: found.isBook ? "book" : "" };
+  }
+
+  /**
+   * Schaut an mindestens zwei Seiten Papier unter dem Blatt hervor? Dann kann der Rahmen das Blatt
+   * darunter mit erfasst haben, und die Seite gehört zum Prüfen markiert. Verglichen wird die Farbe
+   * dicht außerhalb des Rahmens mit dem Papier innen und dem Untergrund weiter draußen.
+   */
+  function liesOnPapers(rgba, width, height, corners) {
+    const NEAR = 0.0225, FAR = 0.1, INSIDE = [-0.025, -0.04, -0.06], PLACES = 24, CONTRAST = 14;
+    const h = computeHomography([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }],
+      corners.map((p) => ({ x: p.x * width, y: p.y * height })));
+    /** Mittlere Farbe eines kleinen Flecks, null außerhalb des Fotos. */
+    const colorAt = (u, v) => {
+      const channels = [[], [], []];
+      for (let j = -2; j <= 2; j++) {
+        for (let i = -2; i <= 2; i++) {
+          const a = u + i / 400, b = v + j / 400, scale = h[6] * a + h[7] * b + 1;
+          const x = Math.round((h[0] * a + h[1] * b + h[2]) / scale), y = Math.round((h[3] * a + h[4] * b + h[5]) / scale);
+          if (!(scale > 0) || x < 0 || y < 0 || x >= width || y >= height) return null;
+          for (let c = 0; c < 3; c++) channels[c].push(rgba[(y * width + x) * 4 + c]);
+        }
+      }
+      return channels.map((values) => values.sort((p, q) => p - q)[12]);
+    };
+    const sum = (color) => color[0] + color[1] + color[2];
+    const distance = (a, b) => (Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2])) / 3;
+    const shares = [0, 1, 2, 3].map((side) => {
+      const at = (t, d) => (side === 0 ? colorAt(t, -d) : side === 1 ? colorAt(1 + d, t) : side === 2 ? colorAt(t, 1 + d) : colorAt(-d, t));
+      let papers = 0;
+      for (let k = 0; k < PLACES; k++) {
+        const t = 0.04 + (0.92 * k) / (PLACES - 1);
+        const near = at(t, NEAR), far = at(t, FAR), inside = INSIDE.map((d) => at(t, d));
+        if (!near || !far || inside.includes(null)) continue;
+        const paper = inside.reduce((best, color) => (sum(color) > sum(best) ? color : best));
+        const contrast = distance(paper, far);
+        if (contrast >= CONTRAST && distance(paper, near) < 0.3 * contrast) papers++;
+      }
+      return papers / PLACES;
+    });
+    return shares.filter((share) => share > 0.08).length >= 2 && Math.max(...shares) < 0.45;
   }
 
   /** Sieht sich ein einzelnes von mehreren Blättern noch einmal allein an, für genauere Kanten. */
@@ -3020,7 +3123,7 @@ function createVisionCore() {
   }
 
   /** Wie warpPerspective, folgt aber der Wölbung. corners sind ungedreht, rotation zählt Vierteldrehungen. */
-  function warpBent(source, sourceWidth, sourceHeight, corners, bend, rotation, outWidth, outHeight) {
+  function warpBent(source, sourceWidth, sourceHeight, corners, bend, rotation, outWidth, outHeight, trim = null) {
     const h = computeHomography(
       [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }],
       corners.map((c) => ({ x: c.x * sourceWidth, y: c.y * sourceHeight }))
@@ -3041,14 +3144,18 @@ function createVisionCore() {
       lower[i] = curveAt(bend.bottom, along[i]);
     }
     const quarter = ((rotation % 4) + 4) % 4;
+    const inner = trim && computeHomography([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }], turnTrim(trim, rotation));
     const maxX = sourceWidth - 1, maxY = sourceHeight - 1, stride = sourceWidth * 4;
     for (let y = 0, o = 0; y < outHeight; y++) {
       for (let x = 0; x < outWidth; x++, o += 4) {
         let r = 0, g = 0, b = 0;
         for (let sy = 0; sy < samples; sy++) {
-          const v = (y + (sy + 0.5) / samples) / outHeight;
+          const down01 = (y + (sy + 0.5) / samples) / outHeight;
           for (let sx = 0; sx < samples; sx++) {
-            const u = (x + (sx + 0.5) / samples) / outWidth;
+            const across = (x + (sx + 0.5) / samples) / outWidth;
+            const scale = inner ? inner[6] * across + inner[7] * down01 + 1 : 1;
+            const u = inner ? (inner[0] * across + inner[1] * down01 + inner[2]) / scale : across;
+            const v = inner ? (inner[3] * across + inner[4] * down01 + inner[5]) / scale : down01;
             // Zurück zur ungedrehten Seite, dann entlang der Wölbung ins Foto.
             const pu = quarter === 0 ? u : quarter === 1 ? v : quarter === 2 ? 1 - u : 1 - v;
             const pv = quarter === 0 ? v : quarter === 1 ? 1 - u : quarter === 2 ? 1 - v : u;
@@ -3074,6 +3181,211 @@ function createVisionCore() {
     }
     return out;
   }
+
+  /* ---------- 1.6c Tischstreifen am Rand ----------
+   * Der Rahmen ist mit Absicht etwas größer als das Blatt, damit kein Text fehlt. Außen
+   * bleibt dadurch oft ein schmaler Streifen Tisch. Er wird hier gesucht und nur beim
+   * Ausgeben weggeschnitten; der Rahmen selbst bleibt, wie er ist. Aufgefüllt wird nichts.
+   * "trim" ist das innere Viereck in Anteilen der ungedrehten Seite, null = nichts zu tun.
+   * ------------------------------------------------ */
+
+  const TRIM_PLACES = 160;   // Messstellen entlang jeder Seite
+  const TRIM_DEPTH = 34;     // Schritte nach innen und nach außen
+  const TRIM_STEP = 0.0013;  // Schrittweite, gemessen an der Seitengröße
+  const TRIM_CONTRAST = 0.12; // so stark muss sich der Tisch vom Papier abheben, gemessen an dessen Helligkeit
+
+  /** Liefert zu einer Stelle der Seite (auch knapp außerhalb) die Stelle im Foto. */
+  function pageToPhoto(corners, width, height, bend) {
+    const h = computeHomography(
+      [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }],
+      corners.map((c) => ({ x: c.x * width, y: c.y * height }))
+    );
+    if (!h) return null;
+    return (u, v) => {
+      let x = u, y = v;
+      if (bend) {
+        const s = bend.turned ? v : u, t = bend.turned ? u : v, inside = clamp(s, 0, 1);
+        const a = curveAt(bend.along, inside);
+        const c = t + (1 - t) * curveAt(bend.top, a) + t * curveAt(bend.bottom, a);
+        x = bend.turned ? c : a + s - inside;
+        y = bend.turned ? a + s - inside : c;
+      }
+      const w = h[6] * x + h[7] * y + h[8];
+      return { x: (h[0] * x + h[1] * y + h[2]) / w - 0.5, y: (h[3] * x + h[4] * y + h[5]) / w - 0.5 };
+    };
+  }
+
+  /**
+   * Tiefe des Tischstreifens an jeder Messstelle einer Seite, in Schritten. -1 = nicht zu erkennen.
+   * ink: ab dieser Tiefe liegt etwas Gedrucktes, weiter darf der Schnitt dort nicht reichen.
+   */
+  function measureStrip(rgba, width, height, place) {
+    const across = 2 * TRIM_DEPTH, raw = new Float32Array(TRIM_PLACES * across * 3).fill(-1);
+    for (let i = 0; i < TRIM_PLACES; i++) {
+      for (let k = 0; k < across; k++) {
+        const p = place((i + 0.5) / TRIM_PLACES, k - TRIM_DEPTH + 0.5);
+        if (!(p.x >= 0 && p.y >= 0 && p.x < width - 1 && p.y < height - 1)) continue;
+        const x = p.x | 0, y = p.y | 0, fx = p.x - x, fy = p.y - y, a = (y * width + x) * 4, down = width * 4;
+        for (let c = 0; c < 3; c++) {
+          raw[(i * across + k) * 3 + c] = (rgba[a + c] * (1 - fx) + rgba[a + 4 + c] * fx) * (1 - fy) +
+            (rgba[a + down + c] * (1 - fx) + rgba[a + down + 4 + c] * fx) * fy;
+        }
+      }
+    }
+    // Entlang der Seite über fünf Stellen mitteln: Das dämpft das Rauschen dunkler Fotos.
+    const colors = raw.slice(), row = across * 3;
+    for (let i = 0; i < TRIM_PLACES; i++) {
+      for (let q = 0; q < row; q++) {
+        if (raw[i * row + q] < 0) continue;
+        let sum = 0, count = 0;
+        for (let n = Math.max(0, i - 2); n <= Math.min(TRIM_PLACES - 1, i + 2); n++) if (raw[n * row + q] >= 0) { sum += raw[n * row + q]; count++; }
+        colors[i * row + q] = sum / count;
+      }
+    }
+    // Typische Farbe eines Bereichs: Tisch als Median, Papier aus der helleren Hälfte (ohne Schrift).
+    const typical = (center, reach, from, to, share) => {
+      const found = [];
+      for (let i = Math.max(0, center - reach); i <= Math.min(TRIM_PLACES - 1, center + reach); i += 2) {
+        for (let k = from; k < to; k += 2) {
+          const q = (i * across + k) * 3;
+          if (colors[q] >= 0) found.push([colors[q] * 77 + colors[q + 1] * 150 + colors[q + 2] * 29, q]);
+        }
+      }
+      if (found.length < 12) return null;
+      found.sort((a, b) => a[0] - b[0]);
+      const at = Math.floor(found.length * share), near = found.slice(Math.max(0, at - 3), at + 4);
+      return [0, 1, 2].map((c) => near.reduce((sum, [, q]) => sum + colors[q + c], 0) / near.length);
+    };
+    const depth = new Float32Array(TRIM_PLACES).fill(-1), ink = new Float32Array(TRIM_PLACES).fill(TRIM_DEPTH);
+    const light = (i, k) => {
+      const q = (i * across + TRIM_DEPTH + k) * 3;
+      return colors[q] < 0 ? -1 : colors[q] * 77 + colors[q + 1] * 150 + colors[q + 2] * 29;
+    };
+    // Unter dem Blattrand liegt oft ein dunkler Schattenstrich. Er endet, wo es wieder hell wird.
+    const shadowEnd = (i, from, white) => {
+      let k = from;
+      while (k <= from + 5 && !(light(i, k) >= 0 && light(i, k) < white * 0.8)) k++;
+      if (k > from + 5) return -1;
+      const start = k;
+      while (k < start + 10 && light(i, k) < white * 0.9) k++;
+      return k < start + 10 ? k : -1;
+    };
+    const shadow = new Float32Array(TRIM_PLACES).fill(-1), whites = new Float32Array(TRIM_PLACES);
+    let paper = null, table = null;
+    for (let i = 0; i < TRIM_PLACES; i++) {
+      if (i % 4 === 0) {
+        table = typical(i, 8, 0, TRIM_DEPTH - 8, 0.5);
+        paper = typical(i, 12, TRIM_DEPTH + 10, across, 0.7);
+      }
+      if (!table || !paper) continue;
+      const d = [0, 1, 2].map((c) => table[c] - paper[c]), size = Math.hypot(...d);
+      const white = paper[0] * 77 + paper[1] * 150 + paper[2] * 29;
+      whites[i] = white;
+      if (size < Math.max(9, TRIM_CONTRAST * Math.hypot(...paper))) {
+        depth[i] = 0; // Tisch so hell wie das Papier: Nur der Schatten dazwischen fällt auf.
+        shadow[i] = shadowEnd(i, 0, white);
+        continue;
+      }
+      // Anteil Tisch in der Mischfarbe: 0 = Papier, 1 = Tisch. Fremde Farben zählen nicht.
+      const share = (k) => {
+        const q = (i * across + k) * 3;
+        if (colors[q] < 0) return -1;
+        const e = [0, 1, 2].map((c) => colors[q + c] - paper[c]);
+        const s = (e[0] * d[0] + e[1] * d[1] + e[2] * d[2]) / (size * size);
+        const off = Math.hypot(...e.map((v, c) => v - s * d[c]));
+        return off > 0.5 * size + 12 ? -1 : s;
+      };
+      let end = 0, missed = 0;
+      for (let k = 0; k < TRIM_DEPTH && missed < 2; k++) {
+        if (share(TRIM_DEPTH + k) > 0.3) { end = k + 1; missed = 0; } else missed++;
+      }
+      // Ist auch kurz vor dem Rahmen kein Tisch, gehört die Farbe zur Seite.
+      if (end > 0 && share(TRIM_DEPTH - 2) <= 0.3 && share(TRIM_DEPTH - 4) <= 0.3) end = 0;
+      if (end > TRIM_DEPTH - 6) continue;
+      depth[i] = end;
+      shadow[i] = shadowEnd(i, end, white);
+    }
+    // Schrift wechselt entlang der Seite ständig zwischen hell und dunkel, ein Schatten nicht.
+    let changes = 0;
+    for (let i = 1; i < TRIM_PLACES; i++) if ((shadow[i] > 0) !== (shadow[i - 1] > 0)) changes++;
+    for (let i = 0; i < TRIM_PLACES; i++) {
+      if (depth[i] < 0) continue;
+      if (changes <= 24 && shadow[i] > depth[i] && shadow[i] <= TRIM_DEPTH - 6) depth[i] = shadow[i];
+      for (let k = depth[i] + 2; k < TRIM_DEPTH; k++) {
+        if (light(i, k) >= 0 && light(i, k) < whites[i] * 0.78) { ink[i] = k; break; }
+      }
+    }
+    return { depth, ink };
+  }
+
+  /** Gerader Schnitt [Anfang, Ende] in Schritten: Der Streifen soll weg, Gedrucktes muss bleiben. */
+  function fitTrim({ depth, ink }) {
+    const places = [];
+    for (let i = 0; i < TRIM_PLACES; i++) if (depth[i] >= 0) places.push(i);
+    if (places.length < TRIM_PLACES * 0.35) return [0, 0];
+    const inner = places.filter((i) => i > TRIM_PLACES * 0.03 && i < TRIM_PLACES * 0.97);
+    if (inner.filter((i) => depth[i] > 0).length < inner.length * 0.04) return [0, 0];
+    const top = TRIM_DEPTH - 6;
+    const cost = (a, b) => {
+      let sum = 0;
+      for (const i of inner) {
+        const line = a + ((b - a) * (i + 0.5)) / TRIM_PLACES, over = line - depth[i] - (depth[i] ? 1 : 0);
+        sum += over < 0 ? Math.min(12, 2 - 4 * over) : 0.35 * over;
+        if (line > ink[i] - 1) sum += 40;
+      }
+      return sum;
+    };
+    let best = [0, 0], least = cost(0, 0);
+    const search = (as, bs) => {
+      for (const a of as) for (const b of bs) {
+        if (a < 0 || b < 0 || a > top || b > top) continue;
+        const value = cost(a, b);
+        if (value < least - 1e-9) { least = value; best = [a, b]; }
+      }
+    };
+    const all = Array.from({ length: top / 2 + 1 }, (_, i) => i * 2);
+    search(all, all);
+    const [a, b] = best;
+    search([-1.5, -1, -0.5, 0, 0.5, 1, 1.5].map((v) => a + v), [-1.5, -1, -0.5, 0, 0.5, 1, 1.5].map((v) => b + v));
+    return best;
+  }
+
+  function findTrim(rgba, width, height, corners, bend) {
+    const place = pageToPhoto(corners, width, height, bend);
+    if (!place) return null;
+    const pixels = corners.map((c) => ({ x: c.x * width, y: c.y * height }));
+    const step = TRIM_STEP * Math.sqrt(Math.abs(polygonArea(pixels)));
+    if (step < 0.2) return null;
+    const high = (edgeLength(corners, 1, 2, width, height) + edgeLength(corners, 0, 3, width, height)) / 2;
+    const wide = (edgeLength(corners, 0, 1, width, height) + edgeLength(corners, 3, 2, width, height)) / 2;
+    const dy = step / high, dx = step / wide;
+    // Reihenfolge: oben, rechts, unten, links. Entlang läuft es immer von links nach rechts und von oben nach unten.
+    const sides = [
+      (t, k) => place(t, k * dy), (t, k) => place(1 - k * dx, t), (t, k) => place(t, 1 - k * dy), (t, k) => place(k * dx, t)
+    ].map((side) => fitTrim(measureStrip(rgba, width, height, side)));
+    if (sides.every(([a, b]) => a === 0 && b === 0)) return null;
+    const [upper, right, lower, left] = sides;
+    const meet = (across, atX, down, atY) => {
+      let x = atX ? 1 : 0, y = atY ? 1 : 0;
+      for (let round = 0; round < 4; round++) {
+        const inX = (down[0] + (down[1] - down[0]) * y) * dx, inY = (across[0] + (across[1] - across[0]) * x) * dy;
+        x = atX ? 1 - inX : inX;
+        y = atY ? 1 - inY : inY;
+      }
+      return { x, y };
+    };
+    return [meet(upper, 0, left, 0), meet(upper, 1, right, 0), meet(lower, 1, right, 1), meet(lower, 0, left, 1)];
+  }
+
+  /** Das innere Viereck so, wie es auf der schon gedrehten Seite liegt. */
+  function turnTrim(trim, rotation) {
+    const quarter = ((rotation % 4) + 4) % 4;
+    return rotateCorners(trim, rotation).map(({ x, y }) =>
+      (quarter === 0 ? { x, y } : quarter === 1 ? { x: 1 - y, y: x } : quarter === 2 ? { x: 1 - x, y: 1 - y } : { x: y, y: 1 - x }));
+  }
+
+  /** Im Modus Original bleibt das Foto unverändert, für die Texterkennung zählt jeder Buchstabe am Rand. */
+  const trimsEdges = (look) => look.mode !== "original" && look.mode !== "text";
 
   /* ---------- 1.7 Bildoptimierung ---------- */
 
@@ -3381,6 +3693,50 @@ function createVisionCore() {
         }
       }
     }
+  }
+
+  /** Quadratischer Ausschnitt mit der meisten Schrift, dazu dreimal weitergedreht (Reihenfolge wie rotation). */
+  function pickTextWindow(rgba, width, height) {
+    const cell = 24, size = Math.min(width, height, Math.max(520, Math.round(Math.min(width, height) * 0.5)));
+    const columns = Math.max(1, Math.floor(width / cell)), rows = Math.max(1, Math.floor(height / cell));
+    const sums = new Float64Array((columns + 1) * (rows + 1));
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < columns; c++) {
+        let dark = 0;
+        for (let y = r * cell; y < (r + 1) * cell; y += 2) {
+          for (let x = c * cell; x < (c + 1) * cell; x += 2) if (rgba[(y * width + x) * 4] < 140) dark++;
+        }
+        const share = dark / (cell * cell / 4);
+        // Schrift bedeckt einen kleinen Teil des Papiers, Bilder und Flächen viel mehr.
+        const text = share > 0.03 && share < 0.45 ? 1 : 0;
+        const i = (r + 1) * (columns + 1) + c + 1;
+        sums[i] = text + sums[i - 1] + sums[i - columns - 1] - sums[i - columns - 2];
+      }
+    }
+    const span = Math.max(1, Math.floor(size / cell));
+    let best = -1, left = 0, top = 0;
+    for (let r = 0; r + span <= rows; r++) {
+      for (let c = 0; c + span <= columns; c++) {
+        const at = (y, x) => sums[y * (columns + 1) + x];
+        const text = at(r + span, c + span) - at(r, c + span) - at(r + span, c) + at(r, c);
+        if (text > best) { best = text; left = c * cell; top = r * cell; }
+      }
+    }
+    left = Math.min(left, width - size);
+    top = Math.min(top, height - size);
+    const views = [0, 1, 2, 3].map((quarter) => {
+      const out = new Uint8ClampedArray(size * size * 4).fill(255);
+      for (let y = 0, o = 0; y < size; y++) {
+        for (let x = 0; x < size; x++, o += 4) {
+          const u = quarter === 0 ? x : quarter === 1 ? y : quarter === 2 ? size - 1 - x : size - 1 - y;
+          const v = quarter === 0 ? y : quarter === 1 ? size - 1 - x : quarter === 2 ? size - 1 - y : x;
+          const g = rgba[((v + top) * width + u + left) * 4];
+          out[o] = out[o + 1] = out[o + 2] = g;
+        }
+      }
+      return out.buffer;
+    });
+    return { size, views };
   }
 
   /** Wendet einen der vier Modi samt Reglern direkt auf die Pixel an. */
@@ -3792,14 +4148,19 @@ function createVisionCore() {
   let editorSource = null;
 
   /** Entzerrt eine Seite und zieht sie glatt, sobald eine Wölbung (bend) bekannt ist. */
-  function straighten(source, width, height, { corners, rotation = 0, format = "auto", dpi, bend = null, upscale = false, shape = null }) {
+  function straighten(source, width, height, { corners, rotation = 0, format = "auto", dpi, bend = null, upscale = false, shape = null, trim = null }) {
     const turned = rotateCorners(corners, rotation);
     const linesUpright = bend && bend.turned !== (rotation % 2 === 1);
     const widening = !bend ? 1 : linesUpright ? 1 / bend.stretch : bend.stretch;
     const plan = planOutput(turned, width, height, format, dpi, upscale, widening, shape);
+    let cut = turned;
+    if (trim && !bend) {
+      const place = pageToPhoto(corners, width, height, null);
+      cut = rotateCorners(trim.map((p) => place(p.x, p.y)).map((p) => ({ x: (p.x + 0.5) / width, y: (p.y + 0.5) / height })), rotation);
+    }
     const image = bend
-      ? warpBent(source, width, height, corners, bend, rotation, plan.width, plan.height)
-      : warpPerspective(source, width, height, turned, plan.width, plan.height);
+      ? warpBent(source, width, height, corners, bend, rotation, plan.width, plan.height, trim)
+      : warpPerspective(source, width, height, cut, plan.width, plan.height);
     return { plan, image };
   }
 
@@ -3830,40 +4191,49 @@ function createVisionCore() {
         const { plan, image } = straighten(source, width, height, { corners, dpi, bend, shape: shapeOf(kind) });
         const photo = detection.found
           ? { missingText: rateMissingText(source, width, height, corners), sharpness: measureSharpness(source, width, height, corners) } : null;
-        return { corners, bend, plan, photo, kind, pixels: image.buffer };
+        const trim = detection.found ? findTrim(source, width, height, corners, bend) : null;
+        return { corners, bend, trim, plan, photo, kind, pixels: image.buffer };
       });
       return { detection, proofs };
     },
     /** Neue Vorschau nach geänderten Ecken, Drehung oder umgeschaltetem Glattziehen. */
-    proof({ pixels, width, height, corners, rotation, format, dpi, flatten, shape }) {
+    proof({ pixels, width, height, corners, rotation, format, dpi, flatten, shape, tidy }) {
       const source = new Uint8ClampedArray(pixels);
       const bend = flatten ? estimateBend(source, width, height, corners) : null;
       const kind = guessKind(source, width, height, corners);
       const { plan, image } = straighten(source, width, height, { corners, rotation, format, dpi, bend, shape: shape === undefined ? shapeOf(kind) : shape });
-      return { plan, bend, kind, pixels: image.buffer };
+      return { plan, bend, trim: tidy ? findTrim(source, width, height, corners, bend) : null, kind, pixels: image.buffer };
     },
-    look({ pixels, width, height, look }) {
-      const image = new Uint8ClampedArray(pixels);
+    look({ pixels, width, height, look, trim, rotation = 0 }) {
+      let image = new Uint8ClampedArray(pixels);
+      if (trim && trimsEdges(look)) image = warpPerspective(image, width, height, turnTrim(trim, rotation), width, height);
       applyLook(image, width, height, look);
       return { pixels: image.buffer, width, height };
     },
     /** Endfassung für das PDF in voller Auflösung. */
-    render({ pixels, width, height, corners, rotation, format, dpi, look, packed, upscale, bend, shape }) {
+    render({ pixels, width, height, corners, rotation, format, dpi, look, packed, upscale, bend, shape, trim }) {
       const { plan, image } = straighten(new Uint8ClampedArray(pixels), width, height,
-        { corners, rotation, format, dpi, bend, shape, upscale: upscale || look.mode === "bw" });
+        { corners, rotation, format, dpi, bend, shape, trim: trimsEdges(look) ? trim : null, upscale: upscale || look.mode === "bw" });
       applyLook(image, plan.width, plan.height, look);
       if (packed) return { plan, bits: packBits(image, plan.width, plan.height).buffer };
       return { plan, pixels: image.buffer };
+    },
+    /** Kleiner, schriftreicher Ausschnitt in allen vier Richtungen, um zu sehen, wie herum die Seite steht. */
+    probe({ pixels, width, height, corners, rotation, format, bend }) {
+      const { plan, image } = straighten(new Uint8ClampedArray(pixels), width, height, { corners, rotation, format, dpi: 200, bend, upscale: true });
+      prepareForText(image, plan.width, plan.height);
+      return pickTextWindow(image, plan.width, plan.height);
     },
     openEditor({ pixels, width, height }) {
       editorSource = { pixels: new Uint8ClampedArray(pixels), width, height };
       return { ok: true };
     },
-    editorPreview({ corners, rotation, format, dpi, look, flatten, shape }) {
+    editorPreview({ corners, rotation, format, dpi, look, flatten, shape, tidy }) {
       if (!editorSource) return null;
       const { pixels, width, height } = editorSource;
       const bend = flatten ? editorBend(corners) : null;
-      const { plan, image } = straighten(pixels, width, height, { corners, rotation, format, dpi, bend, shape });
+      const trim = tidy && trimsEdges(look) ? findTrim(pixels, width, height, corners, bend) : null;
+      const { plan, image } = straighten(pixels, width, height, { corners, rotation, format, dpi, bend, shape, trim });
       applyLook(image, plan.width, plan.height, look);
       return { plan, bent: Boolean(bend), pixels: image.buffer };
     },

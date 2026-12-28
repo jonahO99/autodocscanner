@@ -1,11 +1,14 @@
 /* Flauve: hält die App für den Flugmodus auf dem Gerät. */
 "use strict";
 
-const APP_CACHE = "autodocscanner-app-8172d63f9a";
+const APP_CACHE = "autodocscanner-app-cd757345d4";
 const LANGUAGE_CACHE = "autodocscanner-sprachen-1";
 const APP_FILES = [
   "./", "manifest.webmanifest", "icon-180.png", "icon-512.png",
-  "ocr/worker.js", "ocr/tesseract-core-simd-lstm.wasm.js"
+  "ocr/worker.js", "ocr/tesseract-core-simd-lstm.wasm.js",
+  // Für "Über Flauve", auch ohne Internet.
+  "lizenzen/Texterkennung-Apache-2.0.txt", "lizenzen/Texterkennung-Bibliotheken.txt", "lizenzen/Source-Serif-4-OFL-1.1.txt",
+  "lizenzen/Unbounded-OFL-1.1.txt", "lizenzen/Schrift-OFL-1.1.txt", "lizenzen/Blattmodell-Trainingsdaten.txt"
 ];
 const FIRST_LANGUAGES = ["lang/deu.traineddata.gz", "lang/eng.traineddata.gz"];
 
