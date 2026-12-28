@@ -1,14 +1,17 @@
-# AutoDocScanner
+# Flauve
 
 Dokumentenscanner für iPad und iPhone, der vollständig auf dem Gerät läuft. Fotos und Texte werden nirgendwohin übertragen.
 
 - Blätter und Buchseiten automatisch erkennen, gerade ziehen und aufbereiten
+- Schmale Tisch- und Schattenstreifen am Rand abschneiden (nur abschneiden, nie auffüllen; im Modus „Original“ bleibt alles)
 - Gewölbte Seiten automatisch glattziehen (abschaltbar)
 - Starke Schatten und Spiegelungen leicht abschwächen (abschaltbar, es wird nichts hinzugefügt oder entfernt)
-- Prüfrunde: unsichere Seiten zuerst, mit bis zu drei weiteren Rahmen als „Vorschlag“
+- Prüfrunde: unsichere Seiten zuerst, mit weiteren möglichen Rahmen als „Vorschlag“
 - Rahmen enger oder weiter stellen, Hinweis bei fehlendem Rand oder Unschärfe
 - Mehrseitige A4-PDFs speichern
-- Gedruckten Text in 57 Sprachen mit lateinischem Alphabet erkennen und als eigenes PDF speichern
+- Startseite mit allen Scans, Ordnern, Suche (auch im erkannten Text) und Filtern: zu prüfen, ohne PDF, diese Woche
+- Automatisches Speichern auf dem Gerät, mehrere Fotos in Serie aufnehmen, Originalgröße für Bons und Karten
+- Gedruckten Text in 57 Sprachen mit lateinischem Alphabet erkennen und als eigenes PDF speichern, mit Hinweis, wenn eine Seite kopf steht oder quer liegt
 
 ## Auf dem iPad einrichten (ab iPadOS 16.4)
 
@@ -20,11 +23,13 @@ Dokumentenscanner für iPad und iPhone, der vollständig auf dem Gerät läuft. 
 
 | Datei | Inhalt |
 | --- | --- |
-| `index.html` | Die gesamte App ohne fremde Bibliotheken |
+| `index.html` | Die gesamte App ohne fremde Bibliotheken (Ausnahme: Texterkennung in `ocr/`) |
 | `sw.js` | Speichert die App für den Flugmodus |
 | `ocr/` | Texterkennung (Tesseract als WebAssembly) |
 | `lang/` | Sprachdaten für die Texterkennung |
-| `lizenzen/` | Lizenzen der verwendeten Fremdbestandteile |
+| `lizenzen/` | Lizenzen der verwendeten Fremdbestandteile, auch in der App unter „Über Flauve“ |
+| `quellcode/` | Quelltext, `build.sh` baut daraus `index.html` und `sw.js` |
+| `pruefung/` | Bedientest, Messung und Training, siehe [LIESMICH](pruefung/LIESMICH.md) |
 
 ## Blatterkennung
 

@@ -1,0 +1,31 @@
+# Prüfen, Messen, Trainieren
+
+Hier liegt, was für Messungen und Training von Flauve nötig ist. Fotos, Testdatensätze und Übungsbilder sind bewusst nicht enthalten.
+
+| Ordner | Inhalt |
+| --- | --- |
+| `bedienung/test.js` | Bedientest im Browser, etwa eine Minute. Malt seine Testseiten selbst. |
+| `messen/` | Misst, wie oft das Blatt richtig gefunden wird (`m.py`), wie viele Fehler auf „Fertig“ stehen (`fertig.py`) und ob der Rand sauber geschnitten ist (`trim.py`). |
+| `training/` | Erzeugt Übungsbilder, trainiert die beiden Modelle und schreibt sie als `weights.js` und `weights_edge.js` heraus. |
+| `protokoll.md` | Was probiert wurde, was half und was verworfen wurde. |
+
+## Bedientest
+
+    node pruefung/bedienung/test.js            # prüft die gebaute App in diesem Verzeichnis
+    node pruefung/bedienung/test.js ../site    # prüft einen anderen Bau
+
+Braucht Node und Playwright mit Chromium. Geprüft werden Einlesen, Tischrand, Zuschneiden, PDF, Texterkennung, kopfstehende, quere und unlesbare Seiten sowie der Neustart ohne Internet. Safari und ein echtes iPad ersetzt der Test nicht.
+
+## Messen
+
+Es sind Arbeitsskripte und kein fertiges Programm. Sie erwarten ihre Daten unter `/tmp/flauve/`:
+
+| Ordner | Herkunft |
+| --- | --- |
+| `smartdoc/` | [SmartDoc 2015, Challenge 1](https://zenodo.org/records/1230218), CC BY 4.0. **Nur zum Testen, nie zum Trainieren.** |
+| `messen/img/` | Echte Fotos aus [Open Images](https://storage.googleapis.com/openimages/web/index.html), CC BY 2.0, Ecken von Hand eingetragen |
+| `quellen/` | Vergleichsstand der App: `core.js`, `weights.js`, `weights_edge.js` |
+
+Ablauf: `prep.py`, `prepclut.py`, `prepoi.py` und `prepx.py` bauen die Gruppen. Danach misst `m.py NAME weights.js --core core.js --vs VERGLEICH`. Ein Rahmen gilt als richtig, wenn er sich zu mindestens 90 % mit dem Blatt deckt.
+
+Regeln, die sich bewährt haben: vorher messen, eine Sache ändern, alle Gruppen neu messen, und zurücknehmen, was nicht hilft. Fotos, nach denen etwas eingestellt wurde, taugen nicht mehr als Beweis. Für den nächsten Vergleich gibt es deshalb einen verschlossenen Test mit 156 nie benutzten Fotos. Er liegt nicht in diesem Verzeichnis.

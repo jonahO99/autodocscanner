@@ -9,3 +9,8 @@ Das Modell wurde für diese App von Grund auf trainiert. Es enthält keine fremd
   Masken und Beschriftungen: Google LLC, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
 
 Die Fotos selbst sind weder in der App noch in diesem Verzeichnis enthalten.
+
+Erkennung von Bons und Karten (14 Zahlen in index.html)
+
+Eingestellt mit künstlichen Szenen und mit Kassenbons aus dem Datensatz ICDAR 2019 SROIE
+(https://rrc.cvc.uab.es/?ch=13). Die Bilder sind weder in der App noch in diesem Verzeichnis enthalten.

@@ -1,11 +1,14 @@
-/* AutoDocScanner: hält die App für den Flugmodus auf dem Gerät. */
+/* Flauve: hält die App für den Flugmodus auf dem Gerät. */
 "use strict";
 
-const APP_CACHE = "autodocscanner-app-fb2309e1be";
+const APP_CACHE = "autodocscanner-app-cd757345d4";
 const LANGUAGE_CACHE = "autodocscanner-sprachen-1";
 const APP_FILES = [
   "./", "manifest.webmanifest", "icon-180.png", "icon-512.png",
-  "ocr/worker.js", "ocr/tesseract-core-simd-lstm.wasm.js"
+  "ocr/worker.js", "ocr/tesseract-core-simd-lstm.wasm.js",
+  // Für "Über Flauve", auch ohne Internet.
+  "lizenzen/Texterkennung-Apache-2.0.txt", "lizenzen/Texterkennung-Bibliotheken.txt", "lizenzen/Source-Serif-4-OFL-1.1.txt",
+  "lizenzen/Unbounded-OFL-1.1.txt", "lizenzen/Schrift-OFL-1.1.txt", "lizenzen/Blattmodell-Trainingsdaten.txt"
 ];
 const FIRST_LANGUAGES = ["lang/deu.traineddata.gz", "lang/eng.traineddata.gz"];
 
@@ -18,6 +21,9 @@ self.addEventListener("install", (event) => {
     for (const url of FIRST_LANGUAGES) {
       if (!(await languages.match(url))) await languages.add(url);
     }
+    // Sofort übernehmen. Sonst wartet die neue Version, bis die App wirklich beendet wurde,
+    // und auf dem iPad schläft sie meist nur im Hintergrund.
+    await self.skipWaiting();
   })());
 });
 

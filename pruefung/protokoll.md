@@ -1,0 +1,111 @@
+# Protokoll Nachtauftrag "Tisch statt Blatt" (Zeiten Berlin, Beginn 27.12., 00:09)
+
+- 00:11 SmartDoc geladen (nur Test). Teilung: Dokumente 1-3 = Entwicklung, 4 und 5 = gesperrter Endtest.
+- 00:15 Alle Zwischenstände (m1 bis m9, e1 bis e3) gesichert. Nach 4e9b5e0 (= m8) gab es nur m9/e3, damals verworfen.
+- 00:20 Messskript n/m.py: detect mit spread false, 1800 px, IoU im Blattkoordinatensystem.
+- 00:30 "neu" auf dem Entwicklungsteil nachgemessen: 01-04 ganz 142/216 (66 %, Auftrag 64 %), 05 ganz 0/144, 05 eng 0/72, eng 108/108. Passt zur Tabelle.
+- 00:31 "alt" nachgemessen (Entwicklung): 01-04 ganz 204/216 (94 %), eng 108/108, dunkel 106/108 (neu 101), 05 ganz 0/144, 05 eng 1/72. alt gegen neu auf ganzen Fotos: 62 verbessert, 0 verschlechtert.
+- Fehlerbilder gesichtet (37 von 74 plus 30 aus Hintergrund 05): bei allen liegt der Fehler schon in der Flächenkarte (Tisch rot markiert). 05: Kabel teilt das Blatt, Papier darunter und Stifte verwirren.
+- Wichtig: Der Vorsprung von "neu" sitzt fast nur im Satz r6t (82 gegen 92), und r6t, dev und hold2 waren Übungsfotos von "neu". Auf echten ungesehenen Sätzen (hold, r5, easy, finc, fint) alt 205, neu 202 von 257. Der Gewinn ist also grösstenteils Auswendiglernen.
+- Ursache geprüft: real5.py erzeugte mit CUT 0,3 in 30 % der Bilder angeschnittene Seiten, davon die Hälfte an allen vier Seiten (Bild ganz Papier). Das stützt die Vermutung aus dem Auftrag.
+- 00:31 Phase 1.1 Mischen in 10-%-Schritten (Flächenkarte trifft Blatt, ganze Fotos): 93, 91, 89, 88, 86, 86, 82, 79, 74, 69, 64 %. Kein Mischpunkt besser als alt. Verworfen als Endlösung.
+- 00:45 Übungsszenen tisch.py gebaut, Datensatz 1 wird erzeugt.
+- 00:50 Phase 1.2 zweiter Blick (13 bis 25 Ausschnitte): ungeprüft 48 auf 68 von 72 Tischfotos, aber 20 ganze Seiten zerstört. Mit Einigkeit mehrerer Ausschnitte: nur 48 auf 52, dafür kein Schaden. Als Sicherheitsnetz vorgemerkt.
+- 00:52 Zweiter Gegenstandstest "sachen": 108 SmartDoc-Fotos mit Kabeln und 223 Gegenständen, die nie im Training sind.
+- 00:55 Training n1: Start alt (m6avg), 25 min, 60 % Tischszenen, 20 % markierte echte Fotos, 20 % alte Szenen.
+- 01:17 n1 fertig. Flächenkarte (Anteil Treffer) alt/neu/n1: ganz 93/64/100, 05 ganz 16/6/85, 05 eng 50/31/100, dunkel 100/94/100, sachen 66/45/99, hold 83/80/86, r5 84/84/76 (schlechter), easy 98/95/98, finc 100/97/100, fint 85/81/87.
+- 01:27 n1 ganze Kette (Entwicklung): ganz 216/216, eng 108/108, dunkel 108/108, rand 104/108 (alt und neu 103), sachen 104/108, 05 ganz 17/144, 05 eng 16/72 (Rahmen sitzt, nimmt aber das Blatt darunter mit, IoU um 0,86). hold 56/70. Schwächer: r5 37 (alt 40), finc 29 (alt 32), hold vollständig 38.
+- 01:35 Datensatz 2: mehr markierte echte Fotos und Bücher (Schutz der alten Fähigkeiten), mehr Papier unter dem Blatt.
+- 01:39 Training n2: Start n1, 28 min, 40 % Tisch, 37 % echte Fotos, 23 % alte Szenen mit Büchern.
+- 02:07 n2 fertig. Karte: r5 zurück auf 85, 05 ganz 78, 05 eng 90. Mittel aus n1 und n2 (n12) am ausgewogensten, wird Basis fürs Kantenmodell.
+- 02:20 Kantenmodell e4: Start e2, 66.000 neue Streifen mit Karten von n12, verdeckten Kanten und Blatt darunter, 25 min.
+- 02:45 e4 fertig (Verlust 1,72), Messung n12+e4 läuft. Danach Test 'Blatt im Rahmen' (core_rahmen.js).
+- 02:57 n2+e2: ganz 216, dunkel 108, rand 104, sachen 104, hold 56, r5 38, r6t 84, easy 41, finc 30, fint 39 (ungesehene echte Sätze zusammen 204, alt 205, neu 202).
+- 02:57 n12+e4: 05 ganz 26/144, 05 eng 17/72 (kaum besser), sonst leicht schlechter (201). e4 vorerst nicht übernommen.
+- 03:05 Ursache 05: Blätter darunter in derselben Farbe, Karte nimmt sie mit. Datensatz 3 mit 50 % Stapeln in gleicher Farbe. Parallel Test 'Blatt im Rahmen' mit dem neuen Modell.
+- 03:08 Phase 1.3 'Blatt im Rahmen' mit dem neuen Modell: ganz 142 auf 187 (45 besser, 0 schlechter), aber auf ungesehenen echten Fotos 3 besser, 9 schlechter. Mit dem nachtrainierten Modell unnötig (216/216), daher nicht übernommen. Phase 1.4 (beide Modelle fragen) entfällt.
+- 03:09 Training n3: Start n12, 32 min, 30 % Stapel-Datensatz.
+- 03:41 n3: Karte hold 86, fint 89, r6t 96, 05 ganz 85, 05 eng 94, r5 82. Bester Stand bisher. Messung ganze Kette, dazu Streifen k7 für zweites Kantenmodell.
+- 03:55 Rechner startete um 03:51 neu (vermutlich Speicher voll), nichts verloren. Messung n3 neu gestartet, ab jetzt nacheinander.
+- 04:05 n3 ganze Kette: ganz 216, eng 108, dunkel 108, rand 104, sachen 103, 05 ganz 37/144, 05 eng 24/72, ungesehene echte Sätze zusammen 203 (alt 205, neu 202). Seite vollständig (<1,5 % fehlen): n3 191, neu 207, alt 199. Ursachen: dunkle Streifen von Buchdeckeln gelten als Unterlage, und einige richtige Rahmen sind "unsicher" (Eichung passt nicht mehr).
+- 04:10 Gegenmittel: echte Fotos mit Farbstreifen (BAND 0,4) als Datensatz u3, dann Training n4, dann Kantenmodell e5 mit Karten von n4, dann Eichung.
+- Training n4 gestartet: Start 40 % n3 + 60 % n12, 30 min, 48 % echte Fotos.
+- 04:51 n4 fertig. Mittel aus n3 und n4 = n5: ganz 100, eng 100, dunkel 100, rand 100, 05 ganz 83, 05 eng 96, hold 86, r5 85, easy 98, finc 100, fint 89, sachen 98. In keiner Kartengruppe schlechter als alt oder neu. Zwei Runden ohne großen weiteren Sprung, Blattmodell damit fertig.
+- 04:53 Messung n5+e2, danach Kantenmodell e5 (Start e2, Streifen k7, Karten von n5).
+- 05:01 n5+e2 ganze Kette: ganz 215 (74 besser, 1 schlechter gegen neu), eng 108, dunkel 108, rand 104, sachen 103, 05 ganz 27, 05 eng 20/72, hold 54 (neu 56), ungesehene Sätze 204 (neu 202). Vollständig 196 (neu 207). e5 läuft bis 05:27.
+- 05:42 n6 fertig (Feinschliff Bücher), Karte r5 87, fint 89, 05 ganz 82, hold 84.
+- 06:00 Vergleich: n5+e5 204 von 257 ungesehen, 05 eng 22; n6+e5 202, n6+e2 202 (n6 verworfen, bringt nichts). Jetzt Falzregel und Rand-Zugabe 0,75/1,25 im Test.
+- 06:10 Falzregel (schwächer, aber durchgehend und mittig) und Rand-Zugabe 1,25: ungesehene Sätze 206 von 257 (neu 202), vollständig 205 (neu 207), hold 54 bis 55 (neu 56). Übernommen als Kandidat n5+e5+f125.
+- 06:12 Größte Restgruppe Papierstapel (05): Datensatz t4 nur Stapel, dann Training n7.
+- 06:42 n7 fertig (Stapel-Training ab n5), g5 = Mittel aus n5 und n7. Schnelltest Karten: g5 eng5 96, hold 84, hold2 90, easy 98; volle Kette läuft.
+- 07:05 Volle Kette n7: 05 eng 34 (n5 20), ungesehen 208, vollständig 197, hold 55. g5: 05 eng 31, ungesehen 206, vollständig 205, hold 54. Beide Pflichtgrenze hold 57 verfehlt (neu selbst: 56).
+- 07:12 Mischen mit dem aktuellen Modell (h1 10 %, h2 20 %, h3 30 % m8): Karten echte Fotos leicht besser, Stapel bis 20 % kaum schlechter. h1, h2 in voller Kette.
+- 07:21 h1/h2 verworfen (05 eng 25/21, ungesehen 205/206). Zweite Stapelrunde: Daten t5 (neuer Startwert), Training n8 ab g5 mit 45 % echten Fotos.
+- 08:37 n8 (zweite Stapelrunde): 05 eng 32, ungesehen 203, hold 52. k5 (g5+n8): 32, 206, 55, vollständig 203. Kein Gewinn gegenüber g5, verworfen. Endauswahl: g5 + e5 + core_f125. Volle Messung und Eichung folgen.
+- 08:58 Sicherheitsanzeige neu (conf.py, Kreuzprobe; ohne hold): falsche Rahmen auf "Fertig" (ab 0,7): Stapel 51 auf 8, echte Fotos 19 auf 15, richtige echte 141 auf 134. Nur die Anzeige, der Schnitt bleibt gleich (259 Fotos, Rahmen identisch). Falzdeckel von 0,65 auf 0,60.
+- "sachen" alt 73, neu 48, heute 105 von 108.
+- 09:00 EINGEFROREN: g5.js e5.js core_final.js 9dc8f9ac5b22 16bfe7293524 efe078eb2cf3 . Gesperrter Endtest wird jetzt genau einmal geöffnet. Danach keine Änderung an der Erkennung.
+- 09:12 ENDTEST (einmal, eingefroren), richtig alt/neu/heute: ganz 134/84/144 von 144; eng 71/72/72 von 72; dunkel 70/69/72 von 72; rand 70/68/67 von 72; 05 ganz 0/0/28 von 96; 05 eng 2/2/20 von 48; sachen 45/28/72 von 72. Falsche Rahmen ab 0,65: 62/110/4, ab 0,7: 41/95/1. Rand 2 besser, 3 schlechter gegenüber neu.
+- 09:50 Bau geprüft (Chromium: iPad, dunkel, Handy; alte Scans bleiben, PDF ok; WASM = JS, 23 Fotos, Abweichung < 1e-8). Beobachtung: Glattziehen verbiegt Zeilen, wenn Kabel/Gegenstände auf dem Blatt liegen (sachen0), nicht geändert.
+
+# Protokoll Prüfauftrag (28.12.)
+
+Vergleichsstand ist 335accc. „Fertig“ heißt Sicherheit ab 0,7. Es wurde nichts neu trainiert, alle Änderungen sind Regeln.
+
+- Ausgangswerte nachgemessen und bestätigt: ganz 360/360, eng 180/180, dunkel 180/180, Fotorand 172/180, Papierstapel ganz 65/240 und eng 51/120, Gegenstände 176/180, harter Schatten 56/60. Schwierige Fotos als JPEG 52/70, unkomprimiert waren es 54 (zwei Grenzfälle: hold_7215, hold_7262).
+- **Tischstreifen:** Der großzügige Rahmen bleibt. Danach schneidet `findTrim` Tisch, Schatten und Buchblock am Rand ab, höchstens gut 5 % je Seite. Nichts wird aufgefüllt. 30 SmartDoc-Seiten ohne sichtbaren Streifen und ohne Textverlust. 392 richtig erkannte echte Seiten: 346 geschnitten, Median 1,9 %, größter Schnitt 5,1 %. Die 45 tiefsten Schnitte einzeln angesehen, kein Text verloren. Modus „Original“ und die Texterkennung bekommen das ungeschnittene Bild, auf 22 Fotos bildpunktgleich zu vorher.
+- **Falz und Kabel:** Die Vermutung „ein Kabel läuft über den Blattrand hinaus“ hilft nicht, denn die Falzkarte endet bei beiden am Blatt. Was trennt: Ein Falz trifft beide Blattkanten in der Mitte (Abweichung im Median 2 %, bei Kabeln 14 %). Die zweite Bedingung (durchgehend, aber schwach) verlangt deshalb jetzt eine mittige Linie. Umgekehrt zählt eine schwächere, genau mittige Linie nun auch als Falz.
+- **Falsche Rahmen auf „Fertig“ beim Papierstapel:** In allen Fällen lag Papier unter dem Blatt und der Rahmen nahm davon etwas mit. `liesOnPapers` sucht dicht außerhalb des Rahmens nach Papier. Schaut es an zwei Seiten hervor, steht die Seite auf „Bitte prüfen“. Die Grenzwerte wurden an diesen Messgruppen eingestellt, der Gewinn dort ist also eher zu günstig.
+- **Kopfstehende, quere und unlesbare Seiten:** Die Richtung wird an einem kleinen Ausschnitt bestimmt, ganz gelesen wird nur einmal. Nach 20 Sekunden ist Schluss. Beim Prüfen gefunden: Fiel das Ende der Zeit in eine Bildberechnung, startete das Lesen neu und lief unbegrenzt weiter (55 s). Behoben, jetzt 20,5 s.
+- **Alter Fehler, nebenbei behoben:** Erkannter Text wurde erst mit der nächsten Änderung gespeichert und fehlte sonst nach dem Schließen der App.
+- **Update:** Scans, Fotos, Rahmen und Namen aus dem alten Stand sind nach dem Update unverändert da. Alte Seiten behalten ihren alten Schnitt, bis man sie neu zuschneidet.
+- **Neuer Test:** 156 nie benutzte Fotos aus Open Images, Ecken von Hand, verschlossen (SHA-256 f495bd6c…). Nicht ausgewertet.
+
+## Die 16 falschen von 70 schwierigen Fotos
+
+| Foto | Was zu sehen ist | Was die App tat | Wo der Fehler entsteht |
+| --- | --- | --- | --- |
+| 7016, 7096, 7113, 7171 | aufgeschlagenes Heft oder Buch | nahm beide Seiten als ein Blatt | Falz |
+| 7003, 7101, 7111, 7115 | Buch mit dickem Seitenstapel | nahm den Stapel am Rand mit | Kantenmodell |
+| 7032 | Liederheft, Seite gewölbt | richtig | hinterlegte Lösung schnitt die Überschrift ab |
+| 7224 | altes Buch in der Vitrine | richtig | hinterlegte Lösung enthielt den Seitenstapel |
+| 7348 | helles Blatt auf hellem Grund | Kante verfehlt | Blattmodell |
+| 7436 | Stift über der Blattkante | Kante am Stift | Kantenmodell |
+| 7276 | gefalteter Prospekt | nur einen Teil genommen | Rahmenauswahl |
+| 7463 | zwei Zettel nebeneinander | als ein Blatt genommen | Blattmodell |
+| 7186 | Plakat mit weißem Zierrahmen | nahm den Zierrahmen | Rahmenauswahl |
+| 7222 | Rahmen richtig, aber unsicher | ließ das Foto ungeschnitten | Sicherheitsanzeige |
+
+Größte Gruppe ist der Falz, auf allen echten Sätzen zusammen 16 von 115 Doppelseiten. Nur sie wurde bearbeitet. Geschätzter möglicher Gewinn auf den 70 Fotos: Falz 4, Seitenstapel 4, alles andere je höchstens 1. Erreicht: 7016 und 7113.
+
+Korrigierte Lösungen: 7032 (Überschrift und erste Zeilen lagen außerhalb) und 7224 (Seitenstapel gehört nicht zur Seite, andere Bücher im Satz waren auch ohne eingetragen). Die Korrektur zählt für beide Stände gleich.
+
+| 70 schwierige Fotos | vorher | nachher |
+| --- | --- | --- |
+| mit alten Lösungen | 52 | 54 |
+| mit korrigierten Lösungen | 54 | 56 |
+
+## Endmessung
+
+Vorher ist 335accc, nachher dieser Stand. „Falsch auf Fertig“ zählt falsche Rahmen, die die App nicht zum Prüfen markiert.
+
+| Gruppe | Fotos | richtig vorher | richtig nachher | falsch auf Fertig vorher | nachher |
+| --- | --- | --- | --- | --- | --- |
+| Blatt klein auf Tisch | 360 | 360 | 360 | 0 | 0 |
+| eng | 180 | 180 | 180 | 0 | 0 |
+| dunkel, verwackelt | 180 | 180 | 180 | 0 | 0 |
+| über den Fotorand | 180 | 172 | 173 | 2 | 1 |
+| Gegenstände auf dem Blatt | 180 | 176 | 178 | 1 | 1 |
+| harter Schatten | 60 | 56 | 59 | 3 | 0 |
+| Papierstapel ganz | 240 | 65 | 72 | 2 | 2 |
+| Papierstapel eng | 120 | 51 | 52 | 5 | 1 |
+| schwierige Fotos (hold) | 70 | 52 | 54 | 4 | 3 |
+| hold2 | 69 | 46 | 47 | 8 | 8 |
+| r5 | 55 | 42 | 42 | 7 | 7 |
+| r6t | 100 | 88 | 88 | 5 | 5 |
+| easy | 43 | 41 | 40 | 2 | 2 |
+| finc | 36 | 30 | 31 | 4 | 4 |
+| fint | 53 | 39 | 40 | 4 | 4 |
+| dev | 62 | 51 | 52 | 5 | 5 |
+
+Preis der neuen Vorsicht: Beim Papierstapel steht jetzt keine richtige Seite mehr auf „Fertig“ (vorher 12), bei Gegenständen auf dem Blatt sind es 145 statt 159. Auf den vier normalen Gruppen ändert sich nichts. Auf echten Buch- und Alltagsfotos bleibt das Ziel „höchstens zwei falsche je Gruppe“ verfehlt.

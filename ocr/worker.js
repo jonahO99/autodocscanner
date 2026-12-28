@@ -191,6 +191,20 @@ function buildParagraphs(tsv) {
   return paragraphs.map((p) => p.text + (p.endsBlock ? "\n" : "")).join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+/**
+ * Wie viel davon ist wirklich gelesen? letters: alle Buchstaben und Ziffern, good: die in
+ * Wörtern ab drei Zeichen, bei denen sich die Erkennung sicher ist.
+ */
+function countLetters(tsv) {
+  let letters = 0, good = 0;
+  for (const { text, confidence } of parseWords(tsv)) {
+    const count = (text.match(/[\p{L}\p{N}]/gu) || []).length;
+    letters += count;
+    if (count >= 3 && confidence >= 75) good += count;
+  }
+  return { letters, good };
+}
+
 async function recognize({ image, languages }) {
   const tesseract = await prepare(languages);
   tesseract.FS.writeFile("/input", new Uint8Array(image));
@@ -199,7 +213,9 @@ async function recognize({ image, languages }) {
   if (api.SetImageFile(1, 0) === 1) throw new Error("IMAGE_FAILED");
   api.Recognize(null);
   const tsv = api.GetTSVText();
-  const result = { text: buildParagraphs(tsv), confidence: isSideways(tsv) ? 0 : api.MeanTextConf() };
+  const sideways = isSideways(tsv);
+  const { letters, good } = countLetters(tsv);
+  const result = { text: buildParagraphs(tsv), confidence: sideways ? 0 : api.MeanTextConf(), letters, good: sideways ? 0 : good };
   tesseract.FS.unlink("/input");
   return result;
 }

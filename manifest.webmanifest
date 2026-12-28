@@ -1,13 +1,13 @@
 {
-  "name": "AutoDocScanner",
-  "short_name": "AutoDocScanner",
+  "name": "Flauve",
+  "short_name": "Flauve",
   "description": "Dokumente fotografieren, entzerren und als PDF sichern. Offline.",
   "lang": "de",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#101213",
-  "theme_color": "#191c1e",
+  "background_color": "#ffffff",
+  "theme_color": "#f6e7d2",
   "icons": [
     { "src": "icon-180.png", "sizes": "180x180", "type": "image/png" },
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
