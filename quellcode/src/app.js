@@ -582,10 +582,10 @@ const TextEngine = (() => {
  * Datenbank schon verloren hat. Ohne Datenbank (Vorschau, privater Modus)
  * arbeitet die App weiter wie bisher nur im Arbeitsspeicher.
  * ===================================================================== */
-const Store = (() => {
+/** Eine Datenbank des Browsers mit Scans, Seiten und Fotos. extra nennt weitere Ablagen darin. */
+function createDatabase(name, extra) {
   "use strict";
 
-  const NAME = "autodocscanner";
   let database = null;
 
   const settled = (request) => new Promise((resolve, reject) => {
@@ -612,12 +612,13 @@ const Store = (() => {
   async function open() {
     if (typeof indexedDB !== "object" || !indexedDB) return false;
     try {
-      const request = indexedDB.open(NAME, 1);
+      const request = indexedDB.open(name, 1);
       request.onupgradeneeded = () => {
         const base = request.result;
         base.createObjectStore("scans", { keyPath: "id" });
         base.createObjectStore("pages", { keyPath: "id" }).createIndex("scan", "scanId");
         base.createObjectStore("photos", { keyPath: "id" }).createIndex("scan", "scanId");
+        for (const other of extra) base.createObjectStore(other, { keyPath: "id" });
       };
       // Manche Vorschaufenster antworten nie, dann geht es ohne Datenbank weiter.
       database = await Promise.race([settled(request), new Promise((_, reject) => setTimeout(() => reject(new Error("Zeit abgelaufen")), 4000))]);
@@ -651,30 +652,38 @@ const Store = (() => {
     }
   }
 
+  return { connect, isAvailable: () => available, settled, run: (names, mode, work) => reliable(() => transact(names, mode, work)) };
+}
+
+const Store = (() => {
+  "use strict";
+
+  const base = createDatabase("autodocscanner", []);
+  const { settled, run } = base;
   const all = (store, scanId) => settled(scanId === undefined ? store.getAll() : store.index("scan").getAll(scanId));
 
   return {
-    connect,
-    isAvailable: () => available,
-    scans: () => reliable(() => transact(["scans"], "readonly", (t) => all(t.objectStore("scans")))),
-    pages: (scanId) => reliable(() => transact(["pages"], "readonly", (t) => all(t.objectStore("pages"), scanId))),
+    connect: base.connect,
+    isAvailable: base.isAvailable,
+    scans: () => run(["scans"], "readonly", (t) => all(t.objectStore("scans"))),
+    pages: (scanId) => run(["pages"], "readonly", (t) => all(t.objectStore("pages"), scanId)),
     async photo(id) {
-      const record = await reliable(() => transact(["photos"], "readonly", (t) => settled(t.objectStore("photos").get(id))));
+      const record = await run(["photos"], "readonly", (t) => settled(t.objectStore("photos").get(id)));
       if (!record) throw new Error("Das Originalfoto ist nicht mehr gespeichert.");
       return new Blob([record.data], { type: record.type });
     },
-    putPhoto: (record) => reliable(() => transact(["photos"], "readwrite", (t) => settled(t.objectStore("photos").put(record)))),
-    putScan: (record, pages = []) => reliable(() => transact(["scans", "pages"], "readwrite", (t) => {
+    putPhoto: (record) => run(["photos"], "readwrite", (t) => settled(t.objectStore("photos").put(record))),
+    putScan: (record, pages = []) => run(["scans", "pages"], "readwrite", (t) => {
       for (const page of pages) t.objectStore("pages").put(page);
       return settled(t.objectStore("scans").put(record));
-    })),
-    markDeleted: (id) => reliable(() => transact(["scans"], "readwrite", async (t) => {
+    }),
+    markDeleted: (id) => run(["scans"], "readwrite", async (t) => {
       const store = t.objectStore("scans");
       const record = await settled(store.get(id));
       if (record) store.put({ ...record, deleted: true });
-    })),
+    }),
     /** Entfernt alles, was zum Scan gehört. Mit keep bleiben die genannten Seiten und ihre Fotos. */
-    clear: (scanId, keep = null) => reliable(() => transact(["scans", "pages", "photos"], "readwrite", async (t) => {
+    clear: (scanId, keep = null) => run(["scans", "pages", "photos"], "readwrite", async (t) => {
       if (!keep) t.objectStore("scans").delete(scanId);
       for (const name of ["pages", "photos"]) {
         const store = t.objectStore(name);
@@ -682,7 +691,7 @@ const Store = (() => {
           if (!keep || !keep[name].has(key)) store.delete(key);
         }
       }
-    }))
+    })
   };
 })();
 
@@ -705,6 +714,8 @@ const Store = (() => {
     { id: "gray", name: "Graustufen" },
     { id: "original", name: "Original" }
   ];
+  // Nur in "Gesichertes": gleicht Licht und Schatten sehr zurückhaltend aus.
+  const GENTLE = { id: "gentle", name: "Schonend" };
 
   const QUALITIES = {
     high: { dpi: 300, bitDpi: 300, jpeg: 0.92 },
@@ -715,13 +726,15 @@ const Store = (() => {
   const $ = (id) => document.getElementById(id);
 
   const DEFAULT_LOOK = { mode: "color", brightness: 0, contrast: 0, soften: true };
+  const GENTLE_LOOK = { ...DEFAULT_LOOK, mode: "gentle" };
 
   /** Eindeutig auch über Neustarts hinweg, denn Seiten und Fotos liegen in der Ablage. */
   let lastId = 0;
   const newId = () => `${Date.now().toString(36)}-${(++lastId).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
   /** Ein Scan: Seiten in Reihenfolge des späteren PDFs und die Einstellungen für alle Seiten. */
-  function createScan(basis) {
+  function createScan(basis, vault = false) {
+    if (basis && Boolean(basis.vault) !== vault) basis = null; // Einstellungen wandern nicht zwischen den Bereichen
     return {
       id: newId(),
       name: "",
@@ -729,7 +742,9 @@ const Store = (() => {
       created: Date.now(),
       changed: Date.now(),
       exported: 0,        // wann zuletzt ein PDF gesichert wurde
-      look: { ...(basis ? basis.look : DEFAULT_LOOK) },
+      vault,              // liegt in "Gesichertes": verschlüsselt und nur nach dem Entsperren sichtbar
+      summary: null,      // Kurzfassung, siehe reader
+      look: { ...(basis ? basis.look : vault ? GENTLE_LOOK : DEFAULT_LOOK) },
       flatten: basis ? basis.flatten : true, // gewölbte Seiten automatisch glattziehen
       spread: basis ? basis.spread : false,
       sized: false,       // im PDF in wirklicher Größe statt ganzseitig
@@ -975,12 +990,15 @@ const Store = (() => {
   };
 
   /** Das Originalfoto, aus dem Arbeitsspeicher oder aus der Ablage. */
-  const photoOf = async (page) => page.file || Store.photo(page.photoId);
+  const storeOf = (target) => (target.vault ? Safe : Store);
+  const photoOf = async (page) => page.file || storeOf(page.scan).photo(page.photoId);
+  /** Gesperrte Scans lassen sich weder lesen noch speichern. */
+  const canStore = (target) => storeOf(target).isAvailable() && (!target.vault || Safe.isOpen());
 
   const saver = (() => {
     // Diese Angaben einer Seite wandern in die Ablage. Bilder stehen daneben als ArrayBuffer.
     const KEPT = ["photoId", "error", "note", "suggestions", "sheets", "warnings", "warned", "reported", "turn", "before", "corners",
-      "spreadIndex", "adjusted", "checked", "rotation", "format", "kind", "size", "look", "flatten", "bend", "trim", "handmade", "plan", "text", "bytes"];
+      "spreadIndex", "adjusted", "checked", "rotation", "format", "kind", "size", "look", "flatten", "bend", "trim", "handmade", "plan", "text", "bytes", "reading"];
     const waiting = new Set();
     const savedPhotos = new Set();
     const photoJobs = new Map();
@@ -1005,7 +1023,7 @@ const Store = (() => {
       if (!photoJobs.has(photoId)) {
         photoJobs.set(photoId, (async () => {
           const data = await file.arrayBuffer();
-          await Store.putPhoto({ id: photoId, scanId: page.scan.id, type: file.type || "image/jpeg", data });
+          await storeOf(page.scan).putPhoto({ id: photoId, scanId: page.scan.id, type: file.type || "image/jpeg", data });
           savedPhotos.add(photoId);
           page.bytes = data.byteLength;
         })().finally(() => photoJobs.delete(photoId)));
@@ -1039,7 +1057,8 @@ const Store = (() => {
         order: pages.map((page) => page.id), count: pages.length,
         review: pages.filter((page) => page.status === "review").length,
         bytes: pages.reduce((sum, page) => sum + (page.bytes || 0) + (page.proof ? page.proof.size : 0) + (page.picture ? page.picture.size : 0), 0),
-        words: pages.map(textOf).join(" ").slice(0, 200000)
+        words: pages.map(textOf).join(" ").slice(0, 200000),
+        ...(target.vault ? { summary: target.summary, titled: Boolean(target.titled), open: pages.filter(isOpen).length } : { hinted: Boolean(target.hinted) })
       };
       const content = JSON.stringify([entry.look, entry.flatten, entry.spread, entry.sized, entry.order]);
       const altered = target.savedContent !== undefined && (target.savedContent !== content || records.some((r) => contentOf(r.data) !== r.page.savedContent));
@@ -1047,7 +1066,7 @@ const Store = (() => {
       const key = JSON.stringify([entry, target.changed]);
       const cover = usable ? usable.picture : null;
       if (records.length === 0 && target.savedAs === key && target.savedCover === cover) return;
-      await Store.putScan({ ...entry, changed: target.changed, cover: await pack(cover) }, records.map((r) => r.data));
+      await storeOf(target).putScan({ ...entry, changed: target.changed, cover: await pack(cover) }, records.map((r) => r.data));
       for (const r of records) {
         r.page.savedAs = r.key;
         r.page.savedProof = r.proof;
@@ -1064,6 +1083,7 @@ const Store = (() => {
       while (waiting.size > 0) {
         const [target] = waiting;
         waiting.delete(target);
+        if (!canStore(target)) continue;
         try {
           await write(target);
         } catch (error) {
@@ -1090,14 +1110,15 @@ const Store = (() => {
     }
 
     function schedule(target) {
+      if (target && target.vault && !Safe.isOpen()) return;
       if (target) waiting.add(target);
-      if (!Store.isAvailable() || timer) return;
+      if (![...waiting].some(canStore) || timer) return;
       timer = setTimeout(flush, 400);
     }
 
     /** Gibt einen weggelegten Scan frei, sobald alles gespeichert ist. */
     async function release(target) {
-      if (!Store.isAvailable() || target === scan || !target.pages) return;
+      if (!canStore(target) || target === scan || !target.pages) return;
       waiting.add(target);
       await flush();
       if (waiting.has(target)) await flush();
@@ -1115,11 +1136,11 @@ const Store = (() => {
     /** Räumt gelöschte Seiten und Fotos endgültig weg. */
     function tidy(target, pages) {
       const keep = { pages: new Set(pages.map((page) => page.id)), photos: new Set(pages.map((page) => page.photoId)) };
-      return Store.clear(target.id, keep).catch((error) => console.warn(error));
+      return storeOf(target).clear(target.id, keep).catch((error) => console.warn(error));
     }
 
     async function load(target) {
-      const records = new Map((await Store.pages(target.id)).map((record) => [record.id, record]));
+      const records = new Map((await storeOf(target).pages(target.id)).map((record) => [record.id, record]));
       const pages = [];
       for (const id of target.order || []) {
         const record = records.get(id);
@@ -1152,19 +1173,26 @@ const Store = (() => {
     }
 
     const hasUnsaved = () => loadedScans().some((target) => target.pages.length > 0 &&
-      (!Store.isAvailable() || target.failed || waiting.has(target) || target.pages.some((page) => page.file)));
+      (!canStore(target) || (target.vault && !Safe.isLasting()) || target.failed || waiting.has(target) || target.pages.some((page) => page.file)));
 
     // Beim Wechsel in eine andere App kann iPadOS die Seite jederzeit beenden: sofort speichern.
-    document.addEventListener("visibilitychange", () => { if (document.hidden && waiting.size > 0 && Store.isAvailable()) flush(); });
-    window.addEventListener("pagehide", () => { if (waiting.size > 0 && Store.isAvailable()) flush(); });
+    document.addEventListener("visibilitychange", () => { if (document.hidden && [...waiting].some(canStore)) flush(); });
+    window.addEventListener("pagehide", () => { if ([...waiting].some(canStore)) flush(); });
 
-    return { schedule, flush, release, load, tidy, hasUnsaved };
+    /** Nach dem Umzug in die andere Ablage muss alles noch einmal geschrieben werden. */
+    function forgetSaved(target) {
+      target.stored = false;
+      target.savedAs = "";
+      for (const page of target.pages) { page.savedAs = ""; savedPhotos.delete(page.photoId); }
+    }
+
+    return { schedule, flush, release, load, tidy, hasUnsaved, forgetSaved };
   })();
 
   /** Merkt sich den offenen Scan, damit die App nach einer Unterbrechung dort weitermacht. */
   const openLastTime = SETTINGS.read("offen");
   function rememberOpen() {
-    SETTINGS.write("offen", view === "scan" && scan.pages.length ? JSON.stringify([scan.id, Date.now()]) : null);
+    SETTINGS.write("offen", view === "scan" && scan.pages.length && !scan.vault ? JSON.stringify([scan.id, Date.now()]) : null);
   }
 
   function freshName() {
@@ -1176,9 +1204,9 @@ const Store = (() => {
   }
 
   /** Neue Fotos von der Startseite beginnen einen neuen Scan. Der bisherige liegt in der Ablage. */
-  function beginScan() {
+  function beginScan(vault = false) {
     const previous = scan;
-    scan = createScan(previous);
+    scan = createScan(previous, vault);
     scan.name = freshName();
     library.unshift(scan);
     claim(scan.id);
@@ -1190,6 +1218,7 @@ const Store = (() => {
 
   /** Zeigt Name und Einstellungen des aktuellen Scans in den Bedienelementen. */
   function bindScan() {
+    showModes($("batch-modes"));
     bindBatchLook(scan.look);
     $("flatten-switch").setAttribute("aria-checked", String(scan.flatten));
     $("spread-switch").setAttribute("aria-checked", String(scan.spread));
@@ -1203,6 +1232,7 @@ const Store = (() => {
     picked = null;
     view = place;
     if (place !== "scan") shelfView = place;
+    if (place !== "scan" && place !== "safe") safe.lock(); // Wer den Bereich verlässt, sperrt ihn
     renderStack();
     $("stack-area").scrollTop = 0;
     if (!Store.isAvailable()) return;
@@ -1235,6 +1265,7 @@ const Store = (() => {
       if (previous.pages && !previous.pages.some((page) => isOpen(page) || isDirty(page))) saver.release(previous);
       bindScan();
     }
+    if (scan.vault) shelfView = "safe";
     if (scan.pages.length === 0) {
       showToast("In diesem Scan sind keine Seiten mehr.");
       return;
@@ -1248,7 +1279,7 @@ const Store = (() => {
   }
 
   /** Alle Scans mit Seiten, neueste zuerst. */
-  const shownScans = () => library.filter((entry) => !entry.deleted && pageCount(entry) > 0).sort(newestFirst);
+  const shownScans = () => library.filter((entry) => !entry.vault && !entry.deleted && pageCount(entry) > 0).sort(newestFirst);
 
   /* Startseite: links Schnellstart, Kacheln und Ordner, rechts die Scans.
    * Auf dem Handy steht beides untereinander, die Liste öffnet sich dort als eigene Ansicht. */
@@ -1447,6 +1478,7 @@ const Store = (() => {
     $("pick-all").textContent = picked.size > 0 && picked.size === matchingScans().length ? "Keine" : "Alle";
     $("pick-folder").disabled = picked.size === 0;
     $("pick-remove").disabled = picked.size === 0;
+    $("pick-safe").disabled = picked.size === 0;
   }
 
   function startPicking(entry) {
@@ -1460,6 +1492,8 @@ const Store = (() => {
 
   function showScans(name, folder = "", keepPicked = false) {
     popups.close();
+    safe.lock();
+    if (view === "safe") view = shelfView = "home";
     filter = name;
     folderFilter = folder;
     $("archive-search").value = "";
@@ -1626,6 +1660,7 @@ const Store = (() => {
     popups.close(true);
     if (button.dataset.action === "rename") askFor("name", menuEntry);
     if (button.dataset.action === "folder") askFor("folder", menuEntry);
+    if (button.dataset.action === "safe") safe.moveIn([menuEntry]);
     if (button.dataset.action === "select") startPicking(menuEntry);
     if (button.dataset.action === "remove") removeScans([menuEntry]);
   });
@@ -1683,9 +1718,11 @@ const Store = (() => {
       return;
     }
     $("ask-dialog").close();
+    if (kind === "value") { resolve(value); return; }
     if (kind === "name") {
       if (!value) return;
       entry.name = value;
+      entry.titled = true;
       if (entry === scan) showName();
     } else {
       for (const other of entries) other.folder = value;
@@ -1697,11 +1734,12 @@ const Store = (() => {
 
   /** Ändert nur Angaben wie Name oder Ordner, auch wenn der Scan gerade nicht geladen ist. */
   async function saveEntry(entry) {
-    if (!Store.isAvailable()) return;
+    if (!canStore(entry)) return;
     if (entry.pages) { saver.schedule(entry); return; }
     try {
-      const record = (await Store.scans()).find((other) => other.id === entry.id);
-      if (record) await Store.putScan({ ...record, name: entry.name, folder: entry.folder, exported: entry.exported, review: entry.review || 0, deleted: Boolean(entry.deleted) });
+      const store = storeOf(entry);
+      const record = (await store.scans()).find((other) => other.id === entry.id);
+      if (record) await store.putScan({ ...record, ...(entry.vault ? { summary: entry.summary, titled: Boolean(entry.titled) } : {}), name: entry.name, folder: entry.folder, exported: entry.exported, review: entry.review || 0, deleted: Boolean(entry.deleted) });
     } catch (error) {
       console.error(error);
       showToast("Die Änderung ließ sich nicht speichern.");
@@ -1716,7 +1754,7 @@ const Store = (() => {
     // Der offene Scan bleibt im Arbeitsspeicher, bis das Löschen endgültig ist.
     for (const entry of entries) entry.deleted = true;
     if (entries.includes(scan)) {
-      scan = createScan(scan);
+      scan = createScan(scan, false);
       scan.name = freshName();
       bindScan();
     }
@@ -1735,7 +1773,7 @@ const Store = (() => {
     });
     for (const entry of entries) {
       if (!entry.pages) await saveEntry(entry);
-      else if (Store.isAvailable()) Store.markDeleted(entry.id).catch((error) => console.warn(error));
+      else if (canStore(entry)) storeOf(entry).markDeleted(entry.id).catch((error) => console.warn(error));
     }
   }
 
@@ -1748,7 +1786,7 @@ const Store = (() => {
     const cover = covers.get(entry.id);
     if (cover) URL.revokeObjectURL(cover.url);
     covers.delete(entry.id);
-    if (Store.isAvailable()) Store.clear(entry.id).then(showUsage).catch((error) => console.warn(error));
+    if (storeOf(entry).isAvailable()) storeOf(entry).clear(entry.id).then(showUsage).catch((error) => console.warn(error));
   }
 
   function markExported() {
@@ -1784,10 +1822,11 @@ const Store = (() => {
       if (known) Object.assign(known, record, { cover });
       else library.push({ ...createScan(), ...record, pages: null, stored: true, cover });
     }
-    library = library.filter((entry) => entry.pages || entry.deleted || records.has(entry.id));
+    library = library.filter((entry) => entry.vault || entry.pages || entry.deleted || records.has(entry.id));
   }
 
   async function startLibrary() {
+    await Safe.connect().then(() => renderSafeEntry(), (error) => console.warn(error));
     if (!(await Store.connect())) {
       showUsage();
       return;
@@ -1837,16 +1876,22 @@ const Store = (() => {
 
   $("home-button").addEventListener("click", goHome);
 
-  function addFiles(fileList) {
+  /** more: weitere Aufnahme derselben Serie, gehört also zum eben begonnenen Scan. */
+  function addFiles(fileList, more = false) {
     const files = Array.from(fileList);
     const images = files.filter((file) => file.type.startsWith("image/") || /\.(jpe?g|png|heic|heif|webp|gif|bmp|tiff?|avif)$/i.test(file.name));
     const skipped = files.length - images.length;
     if (skipped > 0) showToast(skipped === 1 ? "1 Datei ist kein Bild und wurde übersprungen." : `${skipped} Dateien sind keine Bilder und wurden übersprungen.`);
     if (images.length === 0) return;
-    if (view !== "scan") beginScan();
+    // Wer aus "Gesichertes" heraus fotografiert hat und inzwischen gesperrt wurde, soll das Foto dort wiederfinden.
+    if (view === "safe" && !safe.isOpen() && safe.isAwaited()) { safe.after(() => addFiles(images)); return; }
+    const inside = view === "safe" && safe.isOpen();
+    if (view !== "scan" && !(more && inside && scan.vault)) beginScan(inside);
     if (!scan.pages.some(isOpen)) scan.total = 0;
     scan.total += images.length;
     for (const file of images) scan.pages.push(createPage(file, newId()));
+    // In "Gesichertes" zählt die Kurzfassung: gleich das Dokument zeigen, nicht den Stapel.
+    if (inside) { scan.joined = scan.pages.length > 1; view = "safe"; safe.show(scan); }
     renderStack();
     pump();
   }
@@ -1862,7 +1907,9 @@ const Store = (() => {
   const loadedScans = () => [scan, ...library.filter((other) => other !== scan && other.pages && !other.deleted)];
 
   function nextTask() {
-    for (const { pages } of loadedScans()) {
+    for (const target of loadedScans()) {
+      const { pages } = target;
+      if (target.vault && !safe.isOpen()) continue;
       const dirty = pages.find(isDirty);
       if (dirty) return { page: dirty, run: () => refreshPage(dirty) };
       const waiting = pages.find((page) => page.status === "waiting");
@@ -1893,6 +1940,8 @@ const Store = (() => {
       renderSummary();
       if (view !== "scan") renderLibrary();
       if (!scan.pages.some(isOpen) && !problems.report()) reportWarnings();
+      reader.wake();
+      hints.wake();
       for (const resolve of idleWaiters.splice(0)) resolve();
     }
   }
@@ -1952,7 +2001,7 @@ const Store = (() => {
     const owner = page.scan;
     const flattened = owner.flatten;
     const source = await Images.readPixels(await photoOf(page), PROOF_SOURCE_SIDE);
-    const { detection, proofs } = await Engine.run("scan", { ...source, spread: owner.spread, flatten: flattened, dpi: PROOF_DPI });
+    const { detection, proofs } = await Engine.run("scan", { ...source, spread: owner.spread, flatten: flattened, dpi: PROOF_DPI, thorough: owner.vault });
     const targets = [page];
     if (proofs.length > 1 && owner.pages.includes(page)) {
       // Doppelseite: Die rechte Buchseite wird als eigene Seite dahinter eingefügt.
@@ -2261,6 +2310,8 @@ const Store = (() => {
     if (scan.pages.length === 0 && view === "scan") view = shelfView;
     $("library").hidden = view === "scan";
     $("library").classList.toggle("listing", view === "archive");
+    $("library").classList.toggle("inside", view === "safe");
+    safe.render();
     $("topbar").hidden = view !== "scan";
     $("stack-area").hidden = view !== "scan";
     if (view !== "scan") renderLibrary();
@@ -2657,8 +2708,15 @@ const Store = (() => {
   }
 
   function fillModes(container) {
-    container.innerHTML = MODES.map((mode) =>
+    container.innerHTML = [GENTLE, ...MODES].map((mode) =>
       `<button type="button" role="radio" data-value="${mode.id}"><span>${mode.name}</span></button>`).join("");
+    showModes(container);
+  }
+
+  /** "Schonend" gibt es nur in "Gesichertes" und bei Scans, die von dort kommen. */
+  function showModes(container) {
+    const button = container.querySelector('[data-value="gentle"]');
+    if (button) button.hidden = !scan.vault && scan.look.mode !== "gentle" && !scan.pages.some((page) => page.look && page.look.mode === "gentle");
   }
 
   /** Verbindet Modus und Regler einer Bedienleiste mit einem Einstellungsobjekt. */
@@ -2888,6 +2946,7 @@ const Store = (() => {
       // Der passende Ausweg steht gleich beim Hinweis.
       $("editor-remedy").hidden = !page.sheets.length && !page.warnings.length;
       $("editor-remedy").textContent = page.sheets.length ? takeSheetsLabel(page) : "Foto ersetzen";
+      showModes($("editor-modes"));
       bindLook(draft.look);
       selectFormat(draft.format);
       showSize();
@@ -3243,7 +3302,7 @@ const Store = (() => {
       const mySession = session;
       $("editor-detect").disabled = true;
       try {
-        const result = await Engine.run("editorDetect", { spread: page.spreadIndex >= 0 });
+        const result = await Engine.run("editorDetect", { spread: page.spreadIndex >= 0, thorough: page.scan.vault });
         if (mySession !== session || !result) return;
         if (!result.found) {
           setRemark(result.reason === "several" ? "Mehrere Blätter, bitte Ecken ziehen" : "Kein Blatt erkannt, bitte Ecken ziehen");
@@ -3320,6 +3379,7 @@ const Store = (() => {
       const blurry = scan.pages.filter((page) => isUsable(page) && !page.checked && page.warnings.includes(BLURRY)).length;
       if (cut > 0) messages.push(cut === 1 ? "Bei 1 Seite ist Text abgeschnitten." : `Bei ${cut} Seiten ist Text abgeschnitten.`);
       if (blurry > 0) messages.push(blurry === 1 ? "1 Foto ist unscharf." : `${blurry} Fotos sind unscharf.`);
+      if (scan.vault) messages.push("Das PDF liegt danach außerhalb von „Gesichertes“ und ist nicht durch den Code geschützt.");
       $("export-warning").hidden = messages.length === 0;
       $("export-warning").textContent = messages.join(" ");
       showSized();
@@ -3523,6 +3583,42 @@ const Store = (() => {
 
   /* ---------- 7.9 Text erkennen und als PDF ausgeben ---------- */
 
+  const formatAt = (page, turn) => (turn % 2 ? turnedFormat(page.format) : page.format);
+
+  /**
+   * Steht die Seite richtig herum? Liest einen kleinen Ausschnitt, zuerst so, wie die Seite liegt.
+   * Nur wenn das nicht klappt, kommen die anderen Richtungen dran. sure = eindeutig.
+   */
+  async function findDirection(page, source, read) {
+    const { size, views } = await Engine.run("probe", {
+      width: source.width, height: source.height, pixels: source.pixels.slice(0),
+      corners: page.corners, rotation: page.rotation, format: page.format, bend: page.bend
+    });
+    const good = [0, 0, 0, 0];
+    for (const turn of [0, 2, 1, 3]) {
+      const image = await Images.toPng(views[turn], size, size);
+      const result = await read(image);
+      good[turn] = result.good;
+      if (turn === 0 && good[0] >= 24 && good[0] >= result.letters * 0.6) return { turn: 0, sure: true };
+    }
+    const turn = good.indexOf(Math.max(...good));
+    const second = Math.max(...good.filter((_, i) => i !== turn));
+    return { turn: good[turn] ? turn : 0, sure: good[turn] >= 12 && good[turn] >= 3 * second };
+  }
+
+  /** Weniger als ein Drittel sicher gelesen: Das ist geraten, nicht gelesen. */
+  const isGarbled = ({ letters, good }) => letters > 0 && good < letters * GOOD_SHARE;
+
+  async function readFully(page, source, turn, read, look = { mode: "text", brightness: 0, contrast: 0 }) {
+    const output = await Engine.run("render", {
+      width: source.width, height: source.height, pixels: source.pixels.slice(0),
+      corners: page.corners, rotation: (page.rotation + turn) % 4, format: formatAt(page, turn),
+      dpi: 300, look, upscale: true, bend: page.bend
+    });
+    const image = await Images.toPng(output.pixels, output.plan.width, output.plan.height);
+    return { ...await read(image), turn, width: output.plan.width, height: output.plan.height };
+  }
+
   (() => {
     const dialog = $("text-dialog");
     const MAX_LANGUAGES = 3;
@@ -3607,42 +3703,6 @@ const Store = (() => {
 
     const isDone = (page) => isCurrentText(page) && JSON.stringify(textLanguages(page)) === JSON.stringify([...languages]);
     const textLanguages = (page) => page.text.languages || JSON.parse(page.text.key)[4];
-
-    const formatAt = (page, turn) => (turn % 2 ? turnedFormat(page.format) : page.format);
-
-    /**
-     * Steht die Seite richtig herum? Liest einen kleinen Ausschnitt, zuerst so, wie die Seite liegt.
-     * Nur wenn das nicht klappt, kommen die anderen Richtungen dran. sure = eindeutig.
-     */
-    async function findDirection(page, source, read) {
-      const { size, views } = await Engine.run("probe", {
-        width: source.width, height: source.height, pixels: source.pixels.slice(0),
-        corners: page.corners, rotation: page.rotation, format: page.format, bend: page.bend
-      });
-      const good = [0, 0, 0, 0];
-      for (const turn of [0, 2, 1, 3]) {
-        const image = await Images.toPng(views[turn], size, size);
-        const result = await read(image);
-        good[turn] = result.good;
-        if (turn === 0 && good[0] >= 24 && good[0] >= result.letters * 0.6) return { turn: 0, sure: true };
-      }
-      const turn = good.indexOf(Math.max(...good));
-      const second = Math.max(...good.filter((_, i) => i !== turn));
-      return { turn: good[turn] ? turn : 0, sure: good[turn] >= 12 && good[turn] >= 3 * second };
-    }
-
-    /** Weniger als ein Drittel sicher gelesen: Das ist geraten, nicht gelesen. */
-    const isGarbled = ({ letters, good }) => letters > 0 && good < letters * GOOD_SHARE;
-
-    async function readFully(page, source, turn, read) {
-      const output = await Engine.run("render", {
-        width: source.width, height: source.height, pixels: source.pixels.slice(0),
-        corners: page.corners, rotation: (page.rotation + turn) % 4, format: formatAt(page, turn),
-        dpi: 300, look: { mode: "text", brightness: 0, contrast: 0 }, upscale: true, bend: page.bend
-      });
-      const image = await Images.toPng(output.pixels, output.plan.width, output.plan.height);
-      return { ...await read(image), turn };
-    }
 
     async function readPage(page, job, onProgress) {
       // Nach dem Überspringen darf kein neuer Leseauftrag mehr beginnen, auch wenn gerade noch ein Bild berechnet wurde.
@@ -4101,7 +4161,7 @@ const Store = (() => {
         const blob = await takePhoto();
         if (!blob) throw new Error("Kein Bild");
         const before = view === "scan" ? scan.pages.length : 0;
-        addFiles([new File([blob], `Aufnahme ${shots.length + 1}.jpg`, { type: blob.type || "image/jpeg" })]);
+        addFiles([new File([blob], `Aufnahme ${shots.length + 1}.jpg`, { type: blob.type || "image/jpeg" })], shots.length > 0);
         shots.push({ blob, page: scan.pages[Math.max(before, scan.pages.length - 1)] });
         showShots();
         if (shots.length === 1 && Math.min(video.videoWidth, video.videoHeight) < SMALL_SIDE && !window.ImageCapture) {
@@ -4165,7 +4225,1017 @@ const Store = (() => {
     return { isAvailable, open };
   })();
 
-  /* ---------- 7.12 Eingabe: Auswahl, Kamera, Drag & Drop ---------- */
+  /* ---------- 7.12 Gesichertes: Kurzfassungen lesen ----------
+   * Jede Seite wird zweimal gelesen, einmal für Schrift aufbereitet und einmal schonend. Nur was in
+   * beiden Lesungen gleich ist und die Rechenprobe besteht, gilt als sicher (siehe auswertung.js).
+   * ---------------------------------------------------------- */
+
+  const READ_LANGUAGES = ["deu", "eng"];
+  const readWords = (segmentation) => (image) => TextEngine.run("recognize", { image, languages: READ_LANGUAGES, words: true, segmentation });
+
+  /** Findet die Richtung und liest die Seite einmal ganz. */
+  async function readOnce(page, source) {
+    const { turn, sure } = await findDirection(page, source, readWords(3));
+    let best = await readFully(page, source, turn, readWords(3));
+    let clear = sure;
+    if (!sure && (best.good < 12 || isGarbled(best))) {
+      for (const other of [2, 1, 3, 0].filter((t) => t !== turn)) {
+        const result = await readFully(page, source, other, readWords(3));
+        clear = Math.max(result.good, best.good) >= 12 && Math.max(result.good, best.good) >= 3 * Math.min(result.good, best.good);
+        if (result.good > best.good) best = result;
+        if (best.good >= 12 && !isGarbled(best)) break;
+      }
+    }
+    return { ...best, clear: clear && !isGarbled(best) };
+  }
+
+  const reader = (() => {
+    let busy = false;
+    let now = null; // { entry, page } gerade gelesen
+    let waiting = [];  // wer auf das Ende des Abbruchs wartet
+
+    // Wörter platzsparend: [Text, Sicherheit, x, y, Breite, Höhe, Zeile]
+    const fold = ({ width, height, words }) => ({ width, height, words: words.map((w) => [w.text, Math.round(w.sure), Math.round(w.x), Math.round(w.y), Math.round(w.w), Math.round(w.h), w.line]) });
+    const unfold = ({ width, height, words }) => ({ width, height, words: words.map(([text, sure, x, y, w, h, line]) => ({ text, sure, x, y, w, h, line })) });
+
+    const isRead = (page) => Boolean(page.reading && page.reading.frame === textFrame(page));
+    function needsWork(entry) {
+      if (!entry.vault || entry.deleted || entry.unreadable) return false;
+      if (entry.pages) return entry.pages.length > 0 && !entry.pages.some(isOpen) && entry.pages.some((page) => isUsable(page) && !isRead(page));
+      return !entry.summary || entry.open > 0;
+    }
+
+    async function readPage(page) {
+      const source = await Images.readPixels(await photoOf(page), 8192);
+      const frame = textFrame(page), before = page.rotation;
+      const first = await readOnce(page, source);
+      const second = await readFully(page, source, first.turn, readWords(6), { ...GENTLE_LOOK });
+      if (textFrame(page) !== frame || page.rotation !== before) return; // inzwischen neu zugeschnitten, dann gleich noch einmal
+      page.reading = { frame, rotation: (before + first.turn) % 4, first: fold(first), second: fold(second) };
+      page.text = { frame, languages: READ_LANGUAGES, value: first.text, confidence: first.confidence, garbled: isGarbled(first), upright: first.clear ? (before + first.turn) % 4 : null };
+      // Hier stellt sich die Seite von selbst auf, sonst lägen die Markierungen quer.
+      if (first.clear && first.turn) {
+        page.rotation = (before + first.turn) % 4;
+        if (first.turn % 2) page.format = turnedFormat(page.format);
+        touch(page, true);
+      }
+    }
+
+    /** Bildet die Kurzfassung aus den Lesungen, auch wenn jemand die Art umstellt. */
+    function compute(entry, art = null) {
+      const pages = entry.pages.filter((page) => page.reading);
+      if (!pages.length) return;
+      const old = entry.summary || {};
+      const chosen = art || (old.chosen ? old.art : "");
+      const result = Insight.analyse(["first", "second"].map((key) => pages.map((page) => unfold(page.reading[key]))), { art: chosen, hint: pages[0].kind });
+      entry.summary = {
+        art: result.art, chosen: Boolean(chosen), sure: result.artSure || Boolean(chosen), letters: result.letters, edits: old.edits || {},
+        fields: result.fields.map((f) => ({ ...f, boxes: f.boxes.map((box) => ({ ...box, page: pages[box.page].id })) }))
+      };
+      if (!entry.titled) entry.name = titleOf(entry.summary) || entry.name;
+      if (entry === scan) showName();
+    }
+
+    async function readEntry(entry) {
+      if (!entry.pages) {
+        entry.pages = await saver.load(entry);
+        if (entry.pages.some(isOpen)) { pump(); return; } // danach geht es hier weiter
+      }
+      for (const page of entry.pages.filter((other) => isUsable(other) && !isRead(other))) {
+        if (!safe.isOpen() || exporting || pumping || waiting.length) return;
+        now = { entry, page };
+        safe.update(entry);
+        await readPage(page);
+      }
+      now = null;
+      if (!safe.isOpen() || waiting.length) return;
+      compute(entry);
+      if (!entry.summary) entry.unreadable = true;
+      saver.schedule(entry);
+      safe.update(entry);
+      if (entry !== scan && !safe.isShown(entry)) await saver.release(entry);
+    }
+
+    async function wake() {
+      if (busy || !TextEngine.isAvailable()) return;
+      busy = true;
+      let failed = null;
+      try {
+        while (safe.isOpen() && !pumping && !exporting && !waiting.length) {
+          const open = library.filter(needsWork).sort(newestFirst);
+          const entry = open.find((other) => safe.isShown(other)) || open[0];
+          if (!entry) break;
+          failed = entry;
+          await readEntry(entry);
+          failed = null;
+          if (pumping) break;
+        }
+      } catch (error) {
+        // Abgebrochen wird beim Sperren oder wenn "Text erkennen" den Leser neu startet. Dann später noch einmal.
+        if (error.message !== "ABORTED") {
+          console.error(error);
+          if (failed) { failed.unreadable = "Das Lesen hat nicht geklappt. Über die drei Punkte kannst du es noch einmal versuchen."; safe.update(failed); }
+        }
+      } finally {
+        now = null;
+        busy = false;
+        const stopped = waiting.length > 0;
+        for (const resolve of waiting.splice(0)) resolve();
+        if (stopped) setTimeout(wake, 800);
+        else if (safe.isOpen() && !pumping && !exporting && !failed && library.some(needsWork)) setTimeout(wake, 0);
+        else if (failed && !failed.unreadable) setTimeout(wake, 800);
+      }
+    }
+
+    /** Bricht das Lesen ab, zum Beispiel beim Sperren. Fertig, sobald niemand mehr an den Seiten arbeitet. */
+    async function stop() {
+      if (!busy) return;
+      const done = new Promise((resolve) => { waiting.push(resolve); });
+      TextEngine.stop();
+      await done;
+    }
+
+    return { wake, stop, compute, isRead, isBusy: () => busy, current: () => now };
+  })();
+
+  /* ---------- Art und Angaben für die Anzeige ---------- */
+
+  const ARTS = { bon: "Bon", rechnung: "Rechnung", vertrag: "Vertrag", anderes: "Anderes" };
+  const factsOf = (summary) => {
+    const edits = summary.edits[summary.art] || {};
+    return summary.fields.map((f) => (edits[f.key] === undefined ? f : { ...f, text: edits[f.key], sure: true, note: "", edited: true }));
+  };
+  const factOf = (summary, key) => { const f = factsOf(summary).find((other) => other.key === key); return f ? f.text : ""; };
+
+  function titleOf(summary) {
+    const parts = {
+      bon: [factOf(summary, "haendler") || "Bon", factOf(summary, "datum")],
+      rechnung: [factOf(summary, "absender") || "Rechnung", factOf(summary, "datum")],
+      vertrag: [factOf(summary, "titel") || "Vertrag", factOf(summary, "partei1")],
+      anderes: [factOf(summary, "titel"), factOf(summary, "datum")]
+    }[summary.art];
+    return parts[0] ? parts.filter(Boolean).join(", ").slice(0, 80) : "";
+  }
+
+  /* ---------- 7.13 Gesichertes: Sperre und Ansicht ---------- */
+
+  const safe = (() => {
+    const IDLE = 120000;       // so lange ohne Berührung, dann wird gesperrt
+    const GRACE = 180000;      // so lange darf die Kamera oder die Fotoauswahl im Vordergrund sein
+    let locking = null;
+    let shown = null;          // offenes Dokument
+    let kind = "all";          // Filter der Liste
+    let gate = "";             // "create", "repeat", "recovery", "code", "rescue", "newcode", "newrepeat"
+    let firstCode = "";
+    let wish = { kind: "digits", length: 6 };
+    let afterwards = null;     // was nach dem Entsperren passieren soll
+    let canTouch = false;
+    let chosenFact = "";
+    let graceUntil = 0;
+    let awaited = false;       // Fotoauswahl oder Kamera aus dem offenen Bereich heraus gestartet
+    let lastTouch = Date.now();
+    let working = false;
+    const sharpUrls = new Map(); // Seite → { version, url }
+
+    const isOpen = () => Safe.isOpen() && !locking;
+    const entries = () => library.filter((entry) => entry.vault && !entry.deleted && pageCount(entry) > 0).sort(newestFirst);
+    const isShown = (entry) => view === "safe" && shown === entry;
+
+    /* ----- Sperren ----- */
+
+    function lock() {
+      if (locking || !Safe.isOpen()) return locking || Promise.resolve();
+      const inside = view === "safe" || (view === "scan" && scan.vault);
+      // Offene Fenster können Geschütztes zeigen. Die Ansicht wechselt sofort, aufgeräumt wird danach.
+      if (inside) for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+      popups.close();
+      $("toast").hidden = true;
+      const stopped = reader.stop();
+      let finish;
+      locking = new Promise((resolve) => { finish = resolve; });
+      shown = null;
+      gate = "";
+      if (scan.vault) {
+        scan = createScan();
+        scan.name = freshName();
+        bindScan();
+        if (view === "scan") view = "safe";
+      }
+      renderStack();
+      (async () => {
+        await stopped;
+        await whenIdle();
+        await saver.flush();
+        for (const entry of library.filter((other) => other.vault)) {
+          if (entry.deleted) { forget(entry); continue; }
+          if (entry.pages) await saver.release(entry);
+          if (entry.pages && entry.pages.some((page) => page.file)) continue; // nicht gespeichert: bleibt verborgen im Arbeitsspeicher
+          dropPictures(entry);
+          library = library.filter((other) => other !== entry);
+        }
+      })().catch((error) => console.error(error)).finally(() => {
+        Safe.lock();
+        locking = null;
+        finish();
+        render();
+      });
+      return locking;
+    }
+
+    function dropPictures(entry) {
+      if (entry.pages) for (const page of entry.pages) {
+        if (page.thumbnail) URL.revokeObjectURL(page.thumbnail);
+        tiles.delete(page.id);
+      }
+      entry.pages = null;
+      const cover = covers.get(entry.id);
+      if (cover) URL.revokeObjectURL(cover.url);
+      covers.delete(entry.id);
+    }
+
+    /** Kamera und Fotoauswahl schicken die App auf manchen Geräten kurz in den Hintergrund. */
+    function expectAway() { graceUntil = Date.now() + GRACE; }
+
+    for (const type of ["pointerdown", "keydown", "wheel"]) document.addEventListener(type, () => { lastTouch = Date.now(); }, { capture: true, passive: true });
+    setInterval(() => {
+      if (!isOpen() || Date.now() - lastTouch < IDLE || Date.now() < graceUntil || $("camera").open || pumping || exporting) return;
+      lock();
+    }, 5000);
+
+    document.addEventListener("visibilitychange", () => {
+      if (!Safe.isOpen()) { document.documentElement.classList.remove("covered"); return; }
+      if (document.hidden) {
+        document.documentElement.classList.add("covered"); // auch die Vorschau beim App-Wechsel soll nichts zeigen
+        if (Date.now() >= graceUntil) lock();
+        return;
+      }
+      if (graceUntil && Date.now() >= graceUntil) lock();
+      graceUntil = 0;
+      lastTouch = Date.now();
+      document.documentElement.classList.remove("covered");
+    });
+    for (const id of ["photos-input", "camera-input", "swap-input", "replace-input"]) {
+      $(id).addEventListener("click", () => { awaited = isOpen() && view === "safe"; if (Safe.isOpen()) expectAway(); });
+      for (const type of ["change", "cancel"]) $(id).addEventListener(type, () => { if (!document.hidden) graceUntil = 0; lastTouch = Date.now(); });
+    }
+
+    /* ----- Entsperren und Einrichten ----- */
+
+    async function loadAll() {
+      for (const record of await Safe.scans()) {
+        if (record.deleted || !record.count) { Safe.clear(record.id).catch((error) => console.warn(error)); continue; }
+        if (library.some((entry) => entry.id === record.id)) continue;
+        library.push({ ...createScan(null, true), ...record, vault: true, pages: null, stored: true, cover: record.cover ? new Blob([record.cover], { type: "image/jpeg" }) : null });
+      }
+    }
+
+    async function entered() {
+      firstCode = "";
+      gate = "";
+      lastTouch = Date.now();
+      try { await loadAll(); } catch (error) { console.error(error); showToast("„Gesichertes“ ließ sich nicht vollständig lesen."); }
+      const then = afterwards;
+      afterwards = null;
+      render();
+      reader.wake();
+      if (then) then();
+    }
+
+    function remark(text) {
+      $("gate-remark").hidden = !text;
+      $("gate-remark").textContent = text;
+    }
+
+    const isLetters = () => (gate === "code" ? Safe.settings().kind : wish.kind) === "letters";
+    const lengthNow = () => (gate === "code" ? Safe.settings().length : wish.length);
+
+    /** Stellt das Schloss dar: einrichten, wiederholen, Ersatzschlüssel zeigen, Code eingeben oder retten. */
+    function showGate(step = gate) {
+      gate = step;
+      const input = $("gate-code");
+      const texts = {
+        create: ["„Gesichertes“ einrichten", "Hier liegen Bons, Rechnungen und Verträge verschlüsselt auf diesem Gerät. Wähle einen Code.", "Weiter"],
+        repeat: ["Code wiederholen", "Zur Sicherheit noch einmal.", "Einrichten"],
+        newcode: ["Neuer Code", "Der alte Code gilt danach nicht mehr.", "Weiter"],
+        newrepeat: ["Neuen Code wiederholen", "Zur Sicherheit noch einmal.", "Speichern"],
+        recovery: ["Dein Ersatzschlüssel", "Schreib ihn auf und leg ihn getrennt vom Gerät ab. Er öffnet „Gesichertes“, falls du den Code vergisst, und wird nur jetzt gezeigt.", "Ich habe ihn notiert"],
+        code: ["„Gesichertes“ ist gesperrt", afterwards ? "Zum Verschieben bitte zuerst entsperren." : "", "Entsperren"],
+        rescue: ["Ersatzschlüssel eingeben", "24 Zeichen, die Striche sind egal. Danach wählst du einen neuen Code.", "Weiter"]
+      }[gate];
+      $("gate-title").textContent = texts[0];
+      $("gate-text").textContent = texts[1];
+      $("gate-text").hidden = !texts[1];
+      $("gate-go").textContent = texts[2];
+      $("gate-choices").hidden = gate !== "create" && gate !== "newcode";
+      $("gate-field").hidden = gate === "recovery";
+      $("gate-recovery").hidden = gate !== "recovery";
+      const isRescue = gate === "rescue";
+      input.value = "";
+      input.classList.toggle("secret", !isRescue);
+      input.maxLength = isRescue ? 40 : lengthNow();
+      input.inputMode = isRescue || isLetters() ? "text" : "numeric";
+      input.placeholder = isRescue ? "XXXX-XXXX-…" : `${lengthNow()} ${isLetters() ? "Zeichen" : "Ziffern"}`;
+      $("gate-label").textContent = isRescue ? "Ersatzschlüssel" : "Code";
+      $("gate-touch").hidden = gate === "recovery" || gate !== "code" || !canTouch || !Safe.settings().hasTouch;
+      $("gate-touch").textContent = `Mit ${touchName} öffnen`;
+      const second = { code: "Code vergessen", rescue: "Zurück", repeat: "Anderen Code wählen", newrepeat: "Anderen Code wählen", newcode: "Abbrechen", recovery: "Kopieren" }[gate];
+      $("gate-second").hidden = !second;
+      $("gate-second").textContent = second || "";
+      selectKind(wish.kind);
+      selectLength(String(wish.length));
+      remark("");
+      clearTimeout(waitTimer);
+      input.disabled = false;
+      if (!working) $("gate-go").disabled = false;
+      if (gate === "code") showWaiting();
+      if (gate !== "recovery" && !/iPad|iPhone|Android/.test(navigator.userAgent) && navigator.maxTouchPoints === 0) input.focus({ preventScroll: true });
+    }
+
+    let waitTimer = 0;
+    const touchName = DEVICE === "iPhone" ? "Face ID" : DEVICE === "iPad" ? "Touch ID oder Face ID" : "Touch ID";
+
+    function showWaiting() {
+      clearTimeout(waitTimer);
+      const seconds = Safe.waiting();
+      $("gate-go").disabled = seconds > 0;
+      $("gate-code").disabled = seconds > 0;
+      if (!seconds) { if (/^Bitte/.test($("gate-remark").textContent)) remark(""); return; }
+      remark(`Bitte noch ${seconds > 90 ? `${Math.ceil(seconds / 60)} Minuten` : `${seconds} Sekunden`} warten.`);
+      waitTimer = setTimeout(() => { if (gate === "code" && !isOpen()) showWaiting(); }, 1000);
+    }
+
+    async function submit() {
+      if (working) return;
+      const value = $("gate-code").value.trim();
+      const isWrong = (text) => { $("gate-code").value = ""; remark(text); };
+      working = true;
+      $("gate-go").disabled = true;
+      try {
+        if (locking) await locking;
+        if (gate === "create" || gate === "newcode") {
+          if (value.length !== wish.length || !Safe.isCode(value, wish.kind)) { isWrong(wish.kind === "digits" ? `Bitte genau ${wish.length} Ziffern.` : `Bitte genau ${wish.length} Zeichen, nur Buchstaben und Zahlen.`); return; }
+          firstCode = value;
+          showGate(gate === "create" ? "repeat" : "newrepeat");
+        } else if (gate === "repeat" || gate === "newrepeat") {
+          if (value !== firstCode) { showGate(gate === "repeat" ? "create" : "newcode"); remark("Die beiden Codes waren verschieden. Bitte noch einmal."); return; }
+          if (gate === "repeat") {
+            $("gate-recovery").textContent = await Safe.create(firstCode, wish.kind);
+            showGate("recovery");
+          } else {
+            await Safe.changeCode(firstCode, wish.kind);
+            await entered();
+            showToast("Der neue Code gilt ab jetzt.");
+          }
+          firstCode = "";
+        } else if (gate === "recovery") {
+          $("gate-recovery").textContent = "";
+          await entered();
+        } else if (gate === "code") {
+          if (!value) return;
+          if (await Safe.unlock(value)) await entered();
+          else { isWrong("Der Code stimmt nicht."); showWaiting(); }
+        } else if (gate === "rescue") {
+          if (await Safe.unlockWithRecovery(value)) { wish = { ...Safe.settings() }; showGate("newcode"); }
+          else remark("Dieser Ersatzschlüssel passt nicht.");
+        }
+      } catch (error) {
+        console.error(error);
+        remark("Das hat nicht geklappt. Bitte noch einmal versuchen.");
+      } finally {
+        working = false;
+        if (gate !== "code" || !Safe.waiting()) $("gate-go").disabled = false;
+      }
+    }
+
+    const selectKind = radioGroup($("gate-kind"), (value) => { wish.kind = value; showGate(); });
+    const selectLength = radioGroup($("gate-length"), (value) => { wish.length = Number(value); showGate(); });
+    $("safe-gate").addEventListener("submit", (event) => { event.preventDefault(); submit(); });
+    // Ist der Code vollständig, geht es ohne weiteren Tipp auf.
+    $("gate-code").addEventListener("input", () => {
+      if (gate === "code" && $("gate-code").value.length === Safe.settings().length) submit();
+    });
+    $("gate-second").addEventListener("click", async () => {
+      if (gate === "recovery") {
+        try { await navigator.clipboard.writeText($("gate-recovery").textContent); $("gate-second").textContent = "Kopiert"; } catch (error) { $("gate-second").textContent = "Bitte abschreiben"; }
+        return;
+      }
+      if (gate === "code") { showGate("rescue"); $("gate-second").textContent = "Zurück"; remark(""); offerReset(true); return; }
+      offerReset(false);
+      if (gate === "rescue") showGate("code");
+      else if (gate === "newcode") entered();
+      else showGate(gate === "repeat" ? "create" : "newcode");
+    });
+
+    /** Letzter Ausweg ohne Code und ohne Ersatzschlüssel. Fragt noch einmal nach. */
+    function offerReset(show) {
+      $("gate-touch").hidden = !show;
+      if (!show) return;
+      $("gate-touch").textContent = "Beides verloren: alles löschen";
+      $("gate-touch").dataset.sure = "";
+    }
+
+    $("gate-touch").addEventListener("click", async () => {
+      if (gate === "rescue") {
+        if (!$("gate-touch").dataset.sure) {
+          $("gate-touch").dataset.sure = "1";
+          $("gate-touch").textContent = "Wirklich alles in „Gesichertes“ löschen";
+          remark("Alle Dokumente darin sind danach endgültig weg.");
+          return;
+        }
+        await Safe.reset();
+        library = library.filter((entry) => !entry.vault);
+        gate = "";
+        render();
+        return;
+      }
+      try {
+        if (locking) await locking;
+        if (await Safe.unlockWithTouch()) await entered();
+        else remark("Bitte den Code eingeben.");
+      } catch (error) {
+        console.warn(error);
+        remark(error.name === "NotAllowedError" ? "Abgebrochen. Du kannst auch den Code eingeben." : "Bitte den Code eingeben.");
+      }
+    });
+
+    /* ----- Liste ----- */
+
+    function createRow(entry) {
+      const item = document.createElement("li");
+      item.innerHTML = '<button type="button"><span class="safe-thumb"><img alt="" hidden></span><span class="safe-name"><b></b><small></small></span><span class="safe-sum"><b></b><small></small></span></button>';
+      const url = coverOf(entry);
+      const image = item.querySelector("img");
+      image.hidden = !url;
+      if (url) image.src = url;
+      const { summary } = entry;
+      const [name, about] = item.querySelector(".safe-name").children;
+      const [sum, due] = item.querySelector(".safe-sum").children;
+      name.textContent = entry.name;
+      const open = summary ? factsOf(summary).filter((f) => !f.sure).length : 0;
+      about.textContent = !summary ? stateOf(entry) || "Noch nicht ausgelesen"
+        : [ARTS[summary.art], dateOf(entry.created), ...(pageCount(entry) > 1 ? [countPages(pageCount(entry))] : []), ...(open ? [`${open} unsicher`] : [])].join(" · ");
+      about.classList.toggle("unsure", open > 0);
+      if (summary) {
+        const key = { bon: "summe", rechnung: "betrag", vertrag: "kosten1" }[summary.art];
+        sum.textContent = key ? factOf(summary, key) : "";
+        due.textContent = summary.art === "rechnung" && factOf(summary, "faellig") ? `fällig ${factOf(summary, "faellig")}` : "";
+      }
+      item.firstChild.addEventListener("click", () => show(entry));
+      return item;
+    }
+
+    const selectKinds = radioGroup($("safe-kinds"), (value) => { kind = value; render(); });
+
+    function renderList() {
+      const all = entries();
+      const list = all.filter((entry) => kind === "all" || (entry.summary ? entry.summary.art : "anderes") === kind);
+      selectKinds(kind);
+      $("safe-kinds").hidden = all.length < 2;
+      $("safe-rows").replaceChildren(...list.map(createRow));
+      $("safe-none").hidden = list.length > 0;
+      $("safe-none-title").textContent = all.length ? "Nichts von dieser Art" : "Noch nichts gesichert";
+      $("safe-none-text").textContent = all.length ? "" : "Scanne hier Bons, Rechnungen und Verträge. Sie werden besonders gründlich gelesen und auf das Wichtigste gekürzt.";
+    }
+
+    /* ----- Ein Dokument ----- */
+
+    async function show(entry) {
+      if (!isOpen()) return;
+      popups.close();
+      shown = entry;
+      chosenFact = "";
+      render();
+      $("safe").scrollTop = 0;
+      $("safe-pages").scrollTop = 0;
+      if (!entry.pages) {
+        try {
+          const pages = await saver.load(entry);
+          if (!isOpen()) return;
+          entry.pages = pages;
+        } catch (error) {
+          console.error(error);
+          showToast("Dieses Dokument ließ sich nicht öffnen.");
+          return;
+        }
+        if (entry.pages.some((page) => isOpenPage(page) || isDirty(page))) pump();
+        if (isShown(entry)) render();
+      }
+      reader.wake();
+    }
+    const isOpenPage = (page) => page.status === "waiting" || page.status === "working";
+
+    function hide() {
+      const entry = shown;
+      shown = null;
+      chosenFact = "";
+      for (const { url } of sharpUrls.values()) URL.revokeObjectURL(url);
+      sharpUrls.clear();
+      render();
+      if (entry && entry !== scan && entry.pages && !entry.pages.some((page) => isOpenPage(page) || isDirty(page)) && !(reader.current() && reader.current().entry === entry)) saver.release(entry);
+    }
+
+    function stateOf(entry) {
+      if (!entry.pages && !entry.summary) return "";
+      if (entry.pages && entry.pages.some(isOpenPage)) return "Wird zugeschnitten …";
+      if (entry.unreadable) return typeof entry.unreadable === "string" ? entry.unreadable : "Auf diesem Scan war kein Text lesbar.";
+      if (!TextEngine.isAvailable()) return "Die Kurzfassung geht nur über die Webadresse der App, ab iPadOS 16.4.";
+      const job = reader.current();
+      if (job && job.entry === entry && entry.pages) return entry.pages.length > 1 ? `Seite ${entry.pages.indexOf(job.page) + 1} von ${entry.pages.length} wird gründlich gelesen …` : "Wird gründlich gelesen …";
+      if (!entry.summary || (entry.pages && entry.pages.some((page) => isUsable(page) && !reader.isRead(page)))) return "Wird gleich gelesen …";
+      return "";
+    }
+
+    /** Dreht ein Kästchen mit, wenn die Seite nach dem Lesen gedreht wurde, und rechnet den Randschnitt ein. */
+    function placeBox({ x, y, w, h }, page) {
+      const { trim, rotation, reading } = page;
+      if (trim && lookOf(page).mode !== "original") {
+        const quad = trim.map((_, i) => trim[(i - reading.rotation + 4) % 4]).map((p) => { let q = { x: p.x, y: p.y }; for (let i = 0; i < reading.rotation; i++) q = { x: 1 - q.y, y: q.x }; return q; });
+        const left = (quad[0].x + quad[3].x) / 2, right = (quad[1].x + quad[2].x) / 2, top = (quad[0].y + quad[1].y) / 2, bottom = (quad[2].y + quad[3].y) / 2;
+        x = (x - left) / (right - left); w /= right - left; y = (y - top) / (bottom - top); h /= bottom - top;
+      }
+      for (let i = 0; i < (rotation - reading.rotation + 4) % 4; i++) [x, y, w, h] = [1 - y - h, x, h, w];
+      return { x, y, w, h };
+    }
+
+    function renderPages(entry) {
+      const box = $("safe-pages");
+      const pages = entry.pages || [];
+      while (box.children.length > pages.length) box.lastChild.remove();
+      pages.forEach((page, index) => {
+        let figure = box.children[index];
+        if (!figure) { figure = document.createElement("figure"); figure.innerHTML = '<img class="paper" alt=""><i class="placeholder"></i>'; box.append(figure); }
+        const image = figure.firstChild;
+        const sharp = sharpUrls.get(page.id);
+        const url = sharp && sharp.version === page.version ? sharp.url : page.thumbnail;
+        image.hidden = !url;
+        figure.children[1].hidden = Boolean(url);
+        if (url && image.src !== url) image.src = url;
+        image.alt = `Seite ${index + 1}`;
+        figure.dataset.page = page.id;
+      });
+      markFact(false);
+      sharpen(entry).catch((error) => console.warn(error));
+    }
+
+    let sharpening = false;
+    async function sharpen(entry) {
+      if (sharpening) return;
+      sharpening = true;
+      try {
+        for (const page of entry.pages || []) {
+          const known = sharpUrls.get(page.id);
+          if (!isUsable(page) || !page.proof || isDirty(page) || (known && known.version === page.version)) continue;
+          const { version } = page;
+          const source = await Images.readPixels(page.proof, 1600);
+          const result = await Engine.run("look", { ...source, look: { ...lookOf(page) }, trim: page.trim, rotation: page.rotation });
+          const blob = await Images.toJpeg(result.pixels, result.width, result.height, 0.88);
+          if (!isShown(entry) || page.version !== version) return;
+          if (known) URL.revokeObjectURL(known.url);
+          sharpUrls.set(page.id, { version, url: URL.createObjectURL(blob) });
+          const figure = $("safe-pages").querySelector(`[data-page="${page.id}"]`);
+          if (figure) figure.firstChild.src = sharpUrls.get(page.id).url;
+        }
+      } finally { sharpening = false; }
+    }
+
+    /** Zeigt im Scan, wo die gewählte Angabe steht. */
+    function markFact(scroll) {
+      for (const mark of $("safe-pages").querySelectorAll(".mark")) mark.remove();
+      const f = shown && shown.summary && factsOf(shown.summary).find((other) => other.key === chosenFact);
+      if (!f || !shown.pages) return;
+      let first = null;
+      for (const box of f.boxes) {
+        const page = shown.pages.find((other) => other.id === box.page);
+        const figure = page && page.reading && $("safe-pages").querySelector(`[data-page="${page.id}"]`);
+        if (!figure) continue;
+        const { x, y, w, h } = placeBox(box, page);
+        const mark = document.createElement("span");
+        mark.className = f.sure ? "mark" : "mark unsure";
+        Object.assign(mark.style, { left: `${x * 100 - 0.8}%`, top: `${y * 100 - 0.5}%`, width: `${w * 100 + 1.6}%`, height: `${h * 100 + 1}%` });
+        figure.append(mark);
+        first = first || mark;
+      }
+      if (first && scroll) first.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    }
+
+    function renderFacts(entry) {
+      const { summary } = entry;
+      const list = $("safe-facts");
+      list.textContent = "";
+      if (!summary) return;
+      for (const f of factsOf(summary)) {
+        const item = document.createElement("li");
+        item.classList.toggle("unsure", !f.sure);
+        item.classList.toggle("active", f.key === chosenFact);
+        item.innerHTML = '<button type="button" class="fact"><small></small><b></b><em></em></button><button type="button" class="text-button accent" hidden>Ändern</button>';
+        const [button, change] = item.children;
+        button.children[0].textContent = f.label + (f.sure ? "" : " · unsicher");
+        button.children[1].textContent = f.text;
+        button.children[2].textContent = f.edited ? "von dir geändert" : f.note;
+        button.setAttribute("aria-pressed", String(f.key === chosenFact));
+        change.hidden = f.key !== chosenFact;
+        button.addEventListener("click", () => {
+          chosenFact = chosenFact === f.key ? "" : f.key;
+          renderFacts(entry);
+          markFact(true);
+        });
+        change.addEventListener("click", () => changeFact(entry, f));
+        list.append(item);
+      }
+    }
+
+    async function changeFact(entry, f) {
+      const value = await askForValue(f.label, f.text);
+      if (value === null || !entry.summary || !isOpen()) return;
+      const { summary } = entry;
+      const edits = { ...(summary.edits[summary.art] || {}) };
+      if (value) edits[f.key] = value;
+      else delete edits[f.key];
+      summary.edits = { ...summary.edits, [summary.art]: edits };
+      if (!entry.titled) entry.name = titleOf(summary) || entry.name;
+      keep(entry);
+      render();
+    }
+
+    const keep = (entry) => (entry.pages ? saver.schedule(entry) : saveEntry(entry));
+
+    const selectArt = radioGroup($("safe-art"), (value) => {
+      const entry = shown;
+      if (!entry || !entry.pages || !entry.pages.some((page) => page.reading)) { render(); return; }
+      chosenFact = "";
+      reader.compute(entry, value);
+      keep(entry);
+      render();
+    });
+
+    function renderDetail() {
+      const entry = shown;
+      const { summary } = entry;
+      selectArt(summary ? summary.art : "");
+      $("safe-art").hidden = !summary;
+      const state = stateOf(entry);
+      $("safe-state").hidden = !state;
+      $("safe-state").textContent = state;
+      const remarks = $("safe-remarks");
+      remarks.textContent = "";
+      const add = (text, label, action) => {
+        const row = document.createElement("p");
+        row.className = "remark";
+        row.textContent = `${text} `;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "text-button accent";
+        button.textContent = label;
+        button.addEventListener("click", action);
+        remarks.append(row, button);
+      };
+      const review = entry.pages ? entry.pages.filter((page) => page.status === "review").length : entry.review || 0;
+      const photos = entry.pages ? new Set(entry.pages.map((page) => page.photoId)).size : 0;
+      if (review) add("Der Zuschnitt ist unsicher.", "Ansehen", () => openScan(entry));
+      else if (entry.pages && entry.pages.some((page) => page.sheets.length)) add("Auf dem Foto liegen mehrere Blätter.", "Ansehen", () => openScan(entry));
+      if (entry.joined && photos > 1) add(`${photos} Fotos liegen hier als ein Dokument.`, "Einzeln ablegen", () => split(entry));
+      if (summary && !summary.sure && !state) add("Die Art ist nicht sicher erkannt. Oben kannst du sie umstellen.", "Stimmt so", () => { summary.sure = true; keep(entry); render(); });
+      remarks.hidden = !remarks.children.length;
+      renderFacts(entry);
+      const isThin = summary && summary.art === "anderes";
+      $("safe-hint").hidden = !summary;
+      $("safe-hint").textContent = `${isThin ? "Hier gibt es nur Titel und Datum. Ist es doch ein Bon, eine Rechnung oder ein Vertrag, stell es oben um. " : ""}Automatisch gelesen und gekürzt. Dabei können Fehler passieren, auch bei nicht markierten Angaben. Gelb Markiertes bitte prüfen: Ein Tipp zeigt die Stelle im Scan.`;
+      renderPages(entry);
+    }
+
+    /* ----- Verschieben und Trennen ----- */
+
+    /** Holt alle Fotos in den Arbeitsspeicher, damit sie in der anderen Ablage neu gespeichert werden können. */
+    async function lift(entry) {
+      if (!entry.pages) entry.pages = await saver.load(entry);
+      await whenIdle();
+      const files = new Map();
+      for (const page of entry.pages) {
+        if (page.file) continue;
+        if (!files.has(page.photoId)) files.set(page.photoId, await photoOf(page));
+        page.file = files.get(page.photoId);
+      }
+    }
+
+    /** Legt einen Scan in die andere Ablage um. Erst wenn dort alles liegt, verschwindet er hier. */
+    async function relocate(entry, vault) {
+      await saver.flush();
+      await lift(entry);
+      const from = storeOf(entry), wasStored = entry.stored;
+      entry.vault = vault;
+      saver.forgetSaved(entry);
+      entry.failed = false;
+      saver.schedule(entry);
+      await saver.flush();
+      if (storeOf(entry).isAvailable() && (entry.failed || !entry.stored)) {
+        entry.vault = !vault;
+        saver.forgetSaved(entry);
+        entry.stored = wasStored;
+        saver.schedule(entry);
+        throw new Error("Nicht gespeichert");
+      }
+      if (wasStored && from.isAvailable()) await from.clear(entry.id);
+    }
+
+    /** Merkt sich, was nach dem Entsperren geschehen soll. */
+    function after(job) {
+      awaited = false;
+      afterwards = job;
+      showGate(Safe.isSetUp() ? "code" : "create");
+      $("gate-text").hidden = false;
+      $("gate-text").textContent = "Deine Fotos warten. Nach dem Entsperren geht es weiter.";
+    }
+
+    /** Verschiebt normale Scans hierher. Ist gesperrt oder noch nichts eingerichtet, geht es danach weiter. */
+    function moveIn(list) {
+      const wanted = list.filter((entry) => !entry.vault && !entry.deleted);
+      if (!wanted.length) return;
+      const job = async () => {
+        try {
+          for (const entry of wanted) {
+            if (!entry.pages) entry.pages = await saver.load(entry);
+            // Unveränderte Farbeinstellung: auch hier nur schonend ausgleichen.
+            if (sameLook(entry.look, DEFAULT_LOOK)) { entry.look = { ...GENTLE_LOOK }; for (const page of entry.pages) if (!page.look) page.version++; }
+            entry.titled = !/^Scan \d/.test(entry.name);
+            entry.folder = "";
+            await relocate(entry, true);
+          }
+          if (wanted.length === 1) show(wanted[0]);
+          showToast(wanted.length === 1 ? "Liegt jetzt nur noch in „Gesichertes“." : `${wanted.length} Scans liegen jetzt nur noch in „Gesichertes“.`);
+        } catch (error) {
+          console.error(error);
+          showToast("Das Verschieben hat nicht geklappt. Der Scan ist noch am alten Platz.");
+        }
+        pump();
+        render();
+        reader.wake();
+      };
+      goTo("safe");
+      if (isOpen()) { job(); return; }
+      afterwards = job;
+      gate = "";
+      render();
+    }
+
+    async function moveOut(entry) {
+      hide();
+      try {
+        await reader.stop();
+        if (!entry.pages) entry.pages = await saver.load(entry);
+        const readings = entry.pages.map((page) => page.reading);
+        const { summary } = entry;
+        for (const page of entry.pages) page.reading = null;
+        entry.summary = null;
+        entry.hinted = true; // nicht gleich wieder vorschlagen
+        try { await relocate(entry, false); } catch (error) {
+          entry.pages.forEach((page, i) => { page.reading = readings[i]; });
+          entry.summary = summary;
+          throw error;
+        }
+        showToast("Liegt jetzt ungeschützt bei den normalen Scans.");
+      } catch (error) {
+        console.error(error);
+        showToast("Das Verschieben hat nicht geklappt. Das Dokument ist noch hier.");
+      }
+      render();
+    }
+
+    /** Macht aus mehreren Fotos einzelne Dokumente. Buchseiten aus einem Foto bleiben beisammen. */
+    async function split(entry) {
+      try {
+        await reader.stop();
+        await saver.flush();
+        await lift(entry);
+        const groups = new Map();
+        for (const page of entry.pages) groups.set(page.photoId, [...(groups.get(page.photoId) || []), page]);
+        const [, ...others] = groups.values();
+        for (const pages of others) {
+          const fresh = createScan(entry, true);
+          fresh.look = { ...entry.look };
+          fresh.created = entry.created;
+          fresh.name = freshName();
+          fresh.pages = pages;
+          for (const page of pages) page.scan = fresh;
+          saver.forgetSaved(fresh);
+          library.unshift(fresh);
+          saver.schedule(fresh);
+        }
+        entry.pages = [...groups.values()][0];
+        entry.summary = entry.summary ? { ...entry.summary, chosen: false, edits: {} } : null;
+        entry.joined = false;
+        entry.titled = false;
+        saver.schedule(entry);
+        await saver.flush();
+        await saver.tidy(entry, entry.pages);
+        for (const other of [entry, ...library.filter((e) => others.some((pages) => pages[0].scan === e))]) if (other.pages.every(reader.isRead)) { reader.compute(other); keep(other); }
+        hide();
+        showToast(`${groups.size} einzelne Dokumente.`);
+      } catch (error) {
+        console.error(error);
+        showToast("Das Trennen hat nicht geklappt.");
+      }
+      reader.wake();
+    }
+
+    /* ----- Ansicht ----- */
+
+    function render() {
+      const active = view === "safe";
+      $("safe").hidden = !active;
+      $("shelf").hidden = active;
+      $("safe-entry").classList.toggle("active", active);
+      $("text-button").textContent = "Text erkennen";
+      renderSafeEntry();
+      if (!active) return;
+      const open = isOpen() && !["recovery", "newcode", "newrepeat"].includes(gate);
+      if (shown && (shown.deleted || !entries().includes(shown))) shown = null;
+      $("safe-title").textContent = open && shown ? shown.name : "Gesichertes";
+      $("safe-lock").hidden = !open || Boolean(shown);
+      $("safe-edit").hidden = !open || !shown || !shown.pages || !shown.pages.some(isUsable);
+      $("safe-more").hidden = !open;
+      $("safe-back").classList.toggle("only-narrow", !(open && shown));
+      $("safe-gate").hidden = open;
+      $("safe-list").hidden = !open || Boolean(shown);
+      $("safe-detail").hidden = !open || !shown;
+      if (!open) {
+        for (const id of ["safe-rows", "safe-pages", "safe-facts"]) $(id).textContent = "";
+        if (!Safe.isPossible()) {
+          $("safe-gate").hidden = true;
+          $("safe-list").hidden = false;
+          for (const id of ["safe-scan", "safe-photos", "safe-kinds"]) $(id).hidden = true;
+          $("safe-none").hidden = false;
+          $("safe-none-title").textContent = "Hier nicht möglich";
+          $("safe-none-text").textContent = "„Gesichertes“ braucht die Verschlüsselung des Browsers. Sie geht nur über die Webadresse der App.";
+          return;
+        }
+        if (!gate) showGate(Safe.isSetUp() ? "code" : "create");
+        return;
+      }
+      if (shown) renderDetail();
+      else renderList();
+    }
+
+    function update(entry) {
+      if (view !== "safe" || !isOpen()) return;
+      if (!shown || shown === entry) render();
+    }
+
+    $("safe-entry").addEventListener("click", () => { afterwards = null; gate = isOpen() ? gate : ""; if (view === "safe" && shown) { hide(); return; } goTo("safe"); });
+    $("safe-back").addEventListener("click", () => {
+      if (isOpen() && shown) hide();
+      else { showScans("all"); goTo("home"); }
+    });
+    $("safe-lock").addEventListener("click", lock);
+    $("safe-edit").addEventListener("click", () => { if (shown) openScan(shown); });
+    $("safe-scan").addEventListener("click", (event) => {
+      if (seriesCamera.isAvailable) popups.toggle($("camera-menu"), event.currentTarget);
+      else $("camera-input").click();
+    });
+    $("safe-photos").addEventListener("click", () => $("photos-input").click());
+
+    const item = (menu, action) => $(menu).querySelector(`[data-action="${action}"]`);
+    $("safe-more").addEventListener("click", (event) => {
+      if (shown) {
+        item("safe-menu", "split").hidden = !shown.pages || new Set(shown.pages.map((page) => page.photoId)).size < 2;
+        item("safe-menu", "again").disabled = !shown.pages || Boolean(reader.current()) || !TextEngine.isAvailable();
+        popups.toggle($("safe-menu"), event.currentTarget);
+        return;
+      }
+      const { hasTouch } = Safe.settings();
+      item("safe-settings", "touch").hidden = !canTouch && !hasTouch;
+      item("safe-settings", "touch").textContent = hasTouch ? `${touchName} ausschalten` : `Mit ${touchName} öffnen`;
+      popups.toggle($("safe-settings"), event.currentTarget);
+    });
+
+    $("safe-menu").addEventListener("click", (event) => {
+      const button = event.target.closest("button");
+      const entry = shown;
+      if (!button || button.disabled || !entry) return;
+      popups.close(true);
+      const { action } = button.dataset;
+      if (action === "rename") askFor("name", entry);
+      if (action === "split") split(entry);
+      if (action === "out") moveOut(entry);
+      if (action === "again") {
+        for (const page of entry.pages) page.reading = null;
+        entry.unreadable = false;
+        entry.summary = entry.summary ? { ...entry.summary, edits: {} } : null;
+        render();
+        reader.wake();
+      }
+      if (action === "remove") { hide(); removeScans([entry]); }
+    });
+
+    $("safe-settings").addEventListener("click", async (event) => {
+      const button = event.target.closest("button");
+      if (!button) return;
+      popups.close(true);
+      const { action } = button.dataset;
+      if (action === "code") { wish = { kind: Safe.settings().kind, length: Safe.settings().length }; showGate("newcode"); render(); }
+      if (action === "recovery") {
+        try {
+          $("gate-recovery").textContent = await Safe.renewRecovery();
+          showGate("recovery");
+          render();
+        } catch (error) { showToast("Das hat nicht geklappt. Der alte Ersatzschlüssel gilt weiter."); }
+      }
+      if (action === "touch") {
+        try {
+          if (Safe.settings().hasTouch) {
+            await Safe.removeTouch();
+            showToast(`${touchName} ist aus. Es gilt nur noch der Code.`);
+          } else {
+            expectAway();
+            await Safe.addTouch();
+            showToast(`„Gesichertes“ öffnet sich jetzt auch mit ${touchName}.`);
+          }
+        } catch (error) {
+          console.warn(error);
+          showToast(error.message === "NO_PRF" ? "Dieses Gerät kann das im Browser noch nicht. Dafür braucht es iPadOS oder iOS 18." : "Nicht eingerichtet. Der Code gilt weiter.");
+        } finally { graceUntil = 0; }
+      }
+    });
+
+    Safe.canUseTouch().then((possible) => { canTouch = possible; if (gate === "code" && view === "safe") showGate("code"); });
+
+    return { isOpen, isShown, isAwaited: () => awaited, after, lock, render, update, show, moveIn, entries };
+  })();
+
+  function renderSafeEntry() {
+    $("safe-count").textContent = safe.isOpen() ? safe.entries().length || "" : "";
+  }
+
+  /** Fragt nach einem Wert. null = abgebrochen. */
+  function askForValue(label, current) {
+    return new Promise((resolve) => {
+      asked = { kind: "value", resolve };
+      $("ask-title").textContent = label;
+      $("ask-label").textContent = label;
+      $("ask-input").placeholder = "Leer lassen für den gelesenen Wert";
+      $("ask-input").value = current;
+      $("ask-input").inputMode = "text";
+      $("ask-folders").hidden = true;
+      $("ask-dialog").showModal();
+      $("ask-input").select();
+      $("ask-dialog").addEventListener("close", () => setTimeout(() => resolve(null), 0), { once: true });
+    });
+  }
+
+  $("pick-safe").addEventListener("click", () => { const list = [...picked]; picked = null; safe.moveIn(list); });
+
+  /* ---------- Vorschlag: Das gehört nach "Gesichertes" ----------
+   * Sieht ein normaler Scan nach Bon, Rechnung, Vertrag oder etwas anderem Sensiblen aus, fragt die App
+   * einmal nach. Dafür liest sie die erste Seite still mit. Abschaltbar in den Einstellungen.
+   * ---------------------------------------------------------------- */
+
+  const hints = (() => {
+    let busy = false;
+    let timer = 0;
+    const isOn = () => SETTINGS.read("vorschlag") !== "aus" && Safe.isPossible() && Safe.isAvailable();
+
+    $("hint-switch").setAttribute("aria-checked", String(SETTINGS.read("vorschlag") !== "aus"));
+    $("hint-switch").addEventListener("click", () => {
+      const on = $("hint-switch").getAttribute("aria-checked") !== "true";
+      $("hint-switch").setAttribute("aria-checked", String(on));
+      SETTINGS.write("vorschlag", on ? null : "aus");
+      if (on) wake();
+    });
+
+    const isDue = (entry) => isOn() && view === "scan" && entry === scan && !entry.vault && !entry.hinted && entry.pages.length > 0 &&
+      !pumping && !exporting && entry.pages.every((page) => !isOpen(page)) && entry.pages.some(isUsable);
+
+    async function guess(entry) {
+      const page = entry.pages.find(isUsable);
+      if (/^bon/.test(page.kind)) return "einem Kassenbon";
+      if (!TextEngine.isAvailable()) return "";
+      const source = await Images.readPixels(await photoOf(page), 4096);
+      const { turn } = await findDirection(page, source, readWords(3));
+      const result = await readFully(page, source, turn, readWords(3));
+      if (isGarbled(result)) return "";
+      return Insight.sensitive([result], { hint: page.kind });
+    }
+
+    function wake() {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        if (busy || !isDue(scan)) return;
+        if (!$("toast").hidden || dialogOpen()) { wake(); return; } // andere Meldungen zuerst
+        busy = true;
+        const entry = scan;
+        try {
+          const name = await guess(entry);
+          entry.hinted = true;
+          saver.schedule(entry);
+          if (name && view === "scan" && entry === scan && !dialogOpen()) showToast(`Das sieht nach ${name} aus.`, "In Gesichertes", () => safe.moveIn([entry]));
+        } catch (error) {
+          if (error.message !== "ABORTED") entry.hinted = true; // zum Beispiel ohne Sprachdaten: nicht immer wieder versuchen
+        } finally { busy = false; }
+      }, 1500);
+    }
+    return { wake };
+  })();
+
+  /* ---------- 7.14 Eingabe: Auswahl, Kamera, Drag & Drop ---------- */
 
   for (const button of ["photos-button", "empty-photos"]) {
     $(button).addEventListener("click", () => {

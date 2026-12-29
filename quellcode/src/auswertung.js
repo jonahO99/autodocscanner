@@ -475,7 +475,8 @@ const Insight = (() => {
   function findSender(rows, pages) {
     const names = [];
     const add = (cell, text, points, h) => {
-      const value = cleanName(text);
+      // Fußzeile "Firma GmbH · Straße 8", in der die Trennpunkte nicht gelesen wurden
+      const value = cleanName(text).replace(/^(.{3,}?\s(?:GmbH(?: & Co\.? ?KG)?|AG|KG|OHG|GbR|SE|e\. ?V\.))\s+\p{Lu}[^\d]*\s\d+\s?[a-z]?$/u, "$1");
       if (isStreet(value) || !/[a-z]{4}/.test(fold(value)) || (fold(value).match(/[^a-z\s.&-]/g) || []).length > 3) return;
       if (/^inh\b|^[a-z]+\.$/.test(fold(value)) || (/rechnung/.test(fold(value)) && !COMPANY.test(fold(value)))) return;
       const key = letters(value);
@@ -1256,9 +1257,12 @@ const Insight = (() => {
     const fields = [];
     const first = rows.filter((row) => row.page === 0 && row.y < pages[0].height * 0.6);
     const subject = title ? title.cell : null;
-    const tall = subject || first.map((row) => cellsOf(row)[0]).filter((c) => letters(c.text).length > 5 && c.text.length < 80)
-      .sort((a, b) => middleOf(b.words.map((w) => w.h)) - middleOf(a.words.map((w) => w.h)))[0];
-    if (tall) fields.push(field("titel", "Titel", pretty(tall.text), tall.words, isClear(tall.words, 60), tall.text));
+    const lines = first.map((row) => cellsOf(row)[0]).filter((c) => letters(c.text).length > 5 && c.text.length < 80 && !/:\s*$/.test(c.text));
+    // Im Brief steht der Betreff in der Zeile über der Anrede. Sonst gilt die größte Schrift, bei gleicher Größe die obere.
+    const greeting = lines.findIndex((c) => /^(?:sehr geehrte|liebe[rs]?\b|guten tag|hallo\b|dear\b)/i.test(c.text));
+    const size = (c) => middleOf(c.words.map((w) => w.h));
+    const tall = subject || (greeting > 0 ? lines[greeting - 1] : lines.reduce((best, c) => (!best || size(c) > size(best) * 1.12 ? c : best), null));
+    if (tall) fields.push(field("titel", "Titel", titleCase(pretty(tall.text)), tall.words, isClear(tall.words, 60), tall.text));
     const date = findDate(rows, /(?<![a-z])datum\b/g);
     if (date) fields.push(field("datum", "Datum", showDate(date.value), date.words, isClear(date.words, 60) && (date.named || !date.several), date.value));
     return fields;
@@ -1334,5 +1338,21 @@ const Insight = (() => {
     return { art: first.art, artSure: results.every((r) => r.artSure), fields, letters: Math.max(...results.map((r) => r.letters)) };
   }
 
-  return { read, analyse, buildRows, KINDS };
+  // Sensibles, das kein Bon, keine Rechnung und kein Vertrag ist
+  const SENSITIVE = [
+    [/personalausweis|reisepass|identity card|passport no|ausweisnummer/, "einem Ausweis"], [/kontoauszug|alter kontostand|neuer kontostand/, "einem Kontoauszug"],
+    [/(?:lohn|gehalts|entgelt|verdienst|bezuge)-?abrechnung|steuer-?brutto|gesamtbrutto/, "einer Gehaltsabrechnung"], [/steuerbescheid|einkommensteuer|finanzamt/, "einem Steuerdokument"],
+    [/arztbrief|befund\b|diagnose|uberweisungsschein|krankenkasse|versichertennummer|rezept\b/, "einem Gesundheitsdokument"], [/aktenzeichen|rechtsbehelf|bescheid\b/, "einem amtlichen Schreiben"]
+  ];
+
+  /** Klingt die Seite sensibel? Ergebnis ist ein Satzteil wie "einer Rechnung" oder "". */
+  function sensitive(source, options) {
+    const { art, artSure } = read(source, options || {});
+    if (artSure && art !== "anderes") return { bon: "einem Kassenbon", rechnung: "einer Rechnung", vertrag: "einem Vertrag" }[art];
+    const text = buildFlow(source.map((page, number) => ({ ...page, words: page.words.map((word) => ({ ...word, page: number })) }))).fold;
+    const hit = SENSITIVE.find(([pattern]) => pattern.test(text));
+    return hit ? hit[1] : "";
+  }
+
+  return { read, analyse, sensitive, buildRows, KINDS };
 })();

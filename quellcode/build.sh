@@ -31,7 +31,7 @@ h='''<!DOCTYPE html>
 <link rel="apple-touch-icon" href="icon-180.png">
 <title>Flauve</title>
 <style>
-'''+css+'</style>\n</head>\n<body>\n'+r('body.html')+'\n<script>\n'+r('weights.js')+'\n'+r('weights_edge.js')+'\n'+r('core.js')+'\n'+r('font.js')+'\n'+r('app.js')+'</script>\n</body>\n</html>\n'
+'''+css+'</style>\n</head>\n<body>\n'+r('body.html')+'\n<script>\n'+r('weights.js')+'\n'+r('weights_edge.js')+'\n'+r('core.js')+'\n'+r('font.js')+'\n'+r('auswertung.js')+'\n'+r('tresor.js')+'\n'+r('app.js')+'</script>\n</body>\n</html>\n'
 mb=round(sum(os.path.getsize(f) for f in glob.glob(Z+'lang/*.gz'))/1e6)
 t=datetime.datetime.now(zoneinfo.ZoneInfo('Europe/Berlin'));h=h.replace('@@LANGMB@@',str(mb)).replace('@@STAND@@',t.strftime('%d.%m.%Y, %H:%M'));assert '@@' not in h,re.findall('@@.{20}',h)
 open(Z+'index.html','w',encoding='utf8').write(h)

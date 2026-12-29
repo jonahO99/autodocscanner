@@ -14,6 +14,7 @@
   <symbol id="icon-pdf" viewBox="0 0 24 24"><path d="M12 5v10M8 11.500l4 4 4-4M6 19h12"/></symbol>
   <symbol id="icon-week" viewBox="0 0 24 24"><path d="M5 7h14v12H5zM5 11h14M9 4.500V8M15 4.500V8"/></symbol>
   <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M4 6.500h6l2 2h8v10H4z"/></symbol>
+  <symbol id="icon-lock" viewBox="0 0 24 24"><path d="M6.500 11h11A1.500 1.500 0 0 1 19 12.500v6a1.500 1.500 0 0 1-1.500 1.500h-11A1.500 1.500 0 0 1 5 18.500v-6A1.500 1.500 0 0 1 6.500 11zM8 11V8a4 4 0 0 1 8 0v3"/></symbol>
   <symbol id="icon-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M8.300 12v.01M12 12v.01M15.700 12v.01" stroke-width="2.200"/></symbol>
 </svg>
 
@@ -53,6 +54,7 @@
       <button type="button" data-filter="unsaved"><i><svg class="icon" aria-hidden="true"><use href="#icon-pdf"/></svg></i><strong></strong><span>Ohne PDF</span></button>
       <button type="button" data-filter="week"><i><svg class="icon" aria-hidden="true"><use href="#icon-week"/></svg></i><strong></strong><span>Diese Woche</span></button>
     </div>
+    <button class="safe-entry" id="safe-entry" type="button"><i><svg class="icon" aria-hidden="true"><use href="#icon-lock"/></svg></i><b>Gesichertes</b><span id="safe-count"></span><svg class="icon chevron" aria-hidden="true"><use href="#icon-forward"/></svg></button>
     <section class="recent" id="recent"><h2>Zuletzt</h2><ol class="covers" id="recent-grid"></ol></section>
     <section class="folders" id="folders"><h2>Ordner</h2><ul class="folder-list" id="folder-list"></ul><p class="folder-hint" id="folder-hint">Ordner legst du über die drei Punkte an einem Scan an.</p></section>
     <div class="greeting"><i class="dog" id="home-dog" aria-hidden="true"></i>
@@ -72,8 +74,60 @@
     <ol class="covers" id="archive-grid"></ol>
     <div class="shelf-none" id="archive-none" role="status" hidden><i class="dog suchen" id="search-dog" aria-hidden="true" hidden></i><i class="dog resting" id="resting-dog" aria-hidden="true" hidden></i><b id="none-title"></b><span id="none-text"></span></div>
   </main>
+  <main class="safe" id="safe" aria-label="Gesichertes" hidden>
+    <header class="shelf-head" id="safe-head">
+      <button class="icon-button" id="safe-back" type="button" aria-label="Zurück"><svg class="icon"><use href="#icon-back"/></svg></button>
+      <h2 id="safe-title">Gesichertes</h2>
+      <button class="text-button accent" id="safe-lock" type="button">Sperren</button>
+      <button class="text-button accent" id="safe-edit" type="button">Zuschneiden</button>
+      <button class="icon-button accent" id="safe-more" type="button" aria-label="Weitere Aktionen" aria-haspopup="true" aria-expanded="false"><svg class="icon"><use href="#icon-more"/></svg></button>
+    </header>
+
+    <form class="safe-gate" id="safe-gate" method="dialog" hidden>
+      <i class="safe-sign" aria-hidden="true"><svg class="icon big"><use href="#icon-lock"/></svg></i>
+      <h3 id="gate-title"></h3>
+      <p class="muted" id="gate-text"></p>
+      <div id="gate-choices" hidden>
+        <div class="row"><span>Zeichen</span><div class="modes" id="gate-kind" role="radiogroup" aria-label="Zeichen im Code">
+          <button type="button" role="radio" data-value="digits"><span>Nur Zahlen</span></button><button type="button" role="radio" data-value="letters"><span>Auch Buchstaben</span></button></div></div>
+        <div class="row"><span>Länge</span><div class="modes" id="gate-length" role="radiogroup" aria-label="Länge des Codes">
+          <button type="button" role="radio" data-value="4"><span>4</span></button><button type="button" role="radio" data-value="5"><span>5</span></button><button type="button" role="radio" data-value="6"><span>6</span></button><button type="button" role="radio" data-value="7"><span>7</span></button><button type="button" role="radio" data-value="8"><span>8</span></button></div></div>
+      </div>
+      <label class="field" id="gate-field"><span class="visually-hidden" id="gate-label">Code</span><input class="secret" id="gate-code" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done"></label>
+      <output class="recovery" id="gate-recovery" hidden></output>
+      <p class="remark" id="gate-remark" role="status" hidden></p>
+      <button class="button" id="gate-go" type="submit"></button>
+      <button class="text-button" id="gate-touch" type="button" hidden></button>
+      <button class="text-button" id="gate-second" type="button" hidden></button>
+    </form>
+
+    <div class="safe-list" id="safe-list" hidden>
+      <div class="safe-tools">
+        <button class="button" id="safe-scan" type="button" aria-haspopup="true" aria-expanded="false"><svg class="icon small" aria-hidden="true"><use href="#icon-camera"/></svg>Scannen</button>
+        <button class="text-button accent" id="safe-photos" type="button">Fotos wählen</button>
+        <div class="modes" id="safe-kinds" role="radiogroup" aria-label="Nach Art filtern">
+          <button type="button" role="radio" data-value="all"><span>Alle</span></button><button type="button" role="radio" data-value="bon"><span>Bons</span></button><button type="button" role="radio" data-value="rechnung"><span>Rechnungen</span></button><button type="button" role="radio" data-value="vertrag"><span>Verträge</span></button><button type="button" role="radio" data-value="anderes"><span>Andere</span></button></div>
+      </div>
+      <ol class="safe-rows" id="safe-rows"></ol>
+      <div class="shelf-none" id="safe-none" role="status" hidden><b id="safe-none-title"></b><span id="safe-none-text"></span></div>
+    </div>
+
+    <div class="safe-detail" id="safe-detail" hidden>
+      <div class="safe-pages" id="safe-pages" tabindex="0" aria-label="Seiten"></div>
+      <section class="safe-side" aria-label="Kurzfassung">
+        <div class="modes" id="safe-art" role="radiogroup" aria-label="Art des Dokuments">
+          <button type="button" role="radio" data-value="bon"><span>Bon</span></button><button type="button" role="radio" data-value="rechnung"><span>Rechnung</span></button><button type="button" role="radio" data-value="vertrag"><span>Vertrag</span></button><button type="button" role="radio" data-value="anderes"><span>Anderes</span></button></div>
+        <div class="remark-row" id="safe-remarks"></div>
+        <p class="muted safe-state" id="safe-state" role="status" hidden></p>
+        <ul class="facts" id="safe-facts"></ul>
+        <p class="safe-hint" id="safe-hint"></p>
+      </section>
+    </div>
+    <p class="safe-legal">Ersetzt keine Rechts- oder Steuerberatung. Bewahre Originale auf.</p>
+  </main>
   <footer class="pick-tools" id="pick-tools" hidden>
     <button class="text-button accent" id="pick-folder" type="button">In Ordner legen</button>
+    <button class="text-button accent" id="pick-safe" type="button">In Gesichertes</button>
     <button class="text-button danger" id="pick-remove" type="button">Löschen</button>
   </footer>
 </div>
@@ -121,8 +175,21 @@
 <div class="popup menu" id="scan-menu" role="menu" hidden>
   <button type="button" role="menuitem" data-action="rename">Umbenennen</button>
   <button type="button" role="menuitem" data-action="folder">Ordner</button>
+  <button type="button" role="menuitem" data-action="safe">In Gesichertes</button>
   <button type="button" role="menuitem" data-action="select">Auswählen</button>
   <button type="button" role="menuitem" data-action="remove" class="danger">Löschen</button>
+</div>
+<div class="popup menu" id="safe-menu" role="menu" hidden>
+  <button type="button" role="menuitem" data-action="rename">Umbenennen</button>
+  <button type="button" role="menuitem" data-action="split">Fotos einzeln ablegen</button>
+  <button type="button" role="menuitem" data-action="again">Neu auslesen</button>
+  <button type="button" role="menuitem" data-action="out">Zu den normalen Scans</button>
+  <button type="button" role="menuitem" data-action="remove" class="danger">Löschen</button>
+</div>
+<div class="popup menu" id="safe-settings" role="menu" hidden>
+  <button type="button" role="menuitem" data-action="code">Code ändern</button>
+  <button type="button" role="menuitem" data-action="touch" hidden></button>
+  <button type="button" role="menuitem" data-action="recovery">Neuer Ersatzschlüssel</button>
 </div>
 <div class="popup menu" id="sort-menu" role="menu" hidden>
   <button type="button" role="menuitemradio" data-sort="date">Nach Datum</button>
@@ -131,6 +198,7 @@
 <div class="popup adjust settings" id="settings-panel" role="group" aria-label="Einstellungen" hidden>
   <label class="row"><span>Dein Name</span><input id="user-name" type="text" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="done" maxlength="30" placeholder="für die Begrüßung"></label>
   <label class="row" id="archive-expiry-row"><span>Als PDF gesicherte Scans löschen</span><select class="quiet-select" id="archive-expiry"></select></label>
+  <button class="switch" id="hint-switch" type="button" role="switch" aria-checked="true"><span>Gesichertes vorschlagen</span><span class="knob" aria-hidden="true"></span></button>
   <p class="muted" id="archive-usage"></p>
   <p class="muted" id="offline-state" role="status" hidden></p>
   <p class="muted">Version vom @@STAND@@</p>
@@ -269,6 +337,8 @@
     <h3>Datenschutz</h3>
     <p>Flauve arbeitet nur auf deinem Gerät. Fotos, Scans, erkannter Text und dein Name werden nirgendwohin übertragen. Es gibt kein Konto, keine Werbung, keine Cookies und keine Auswertung deiner Nutzung.</p>
     <p>Gespeichert werden Scans und Einstellungen im Speicher dieser App auf dem Gerät. Löschst du einen Scan, ist er weg. Löschst du die App oder ihre Websitedaten, sind alle Scans weg. Eine Sicherungskopie gibt es nicht, sichere Wichtiges deshalb als PDF.</p>
+    <p>Der Bereich „Gesichertes“ speichert Fotos, Text und Kurzfassung verschlüsselt. Er öffnet sich nur mit deinem Code, deinem Ersatzschlüssel oder Touch ID und Face ID und sperrt sich beim Verlassen, im Hintergrund und nach zwei Minuten ohne Berührung. Ein kurzer Code hält neugierige Blicke ab. Er ersetzt nicht die Gerätesperre, und Screenshots kann eine Web-App nicht verhindern. Ohne Code und Ersatzschlüssel ist der Inhalt endgültig verloren.</p>
+    <p>Kurzfassungen entstehen auf dem Gerät und können Fehler enthalten. Sie ersetzen weder das Dokument noch eine Rechts- oder Steuerberatung.</p>
     <p>Die Kamera läuft nur, solange du aufnimmst. Teilst oder sicherst du ein PDF, bestimmst du selbst, wohin es geht.</p>
     <p>Beim ersten Öffnen, bei Updates und beim Laden weiterer Sprachen holt das Gerät die App-Dateien von GitHub Pages (GitHub, Inc., USA). GitHub speichert dabei nach eigenen Angaben die IP-Adresse zur Sicherheit. Einzelheiten stehen in der Datenschutzerklärung von GitHub: docs.github.com, „GitHub General Privacy Statement“.</p>
     <h3>Verwendete Bestandteile</h3>
