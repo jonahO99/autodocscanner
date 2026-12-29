@@ -21,6 +21,7 @@ const Safe = (() => {
   let base = null;       // Datenbank, siehe createDatabase
   let memory = null;     // ohne Datenbank (Vorschau): Maps im Arbeitsspeicher, ebenfalls verschlüsselt
   let dataKey = null;    // nur solange entsperrt
+  let state = "connecting";
   let record = null;     // Schlüsseleintrag mit den Umhüllungen
 
   const isPossible = () => Boolean(window.crypto && crypto.subtle && window.isSecureContext);
@@ -73,14 +74,55 @@ const Safe = (() => {
 
   const STORES = ["scans", "pages", "photos"];
 
-  async function connect() {
-    base = createDatabase("flauve-gesichert", ["key"]);
-    if (!(await base.connect())) {
-      base = null;
-      memory = { key: new Map(), scans: new Map(), pages: new Map(), photos: new Map() };
+  /**
+   * mustLast: Die normale Ablage geht. Antwortet dann nur diese hier nicht, darf sie nicht als leer gelten,
+   * sonst würde ein neuer Code den alten Schlüssel überschreiben. Zustand danach: "ready" oder "broken".
+   */
+  async function connect(mustLast) {
+    state = "connecting";
+    try {
+      base = createDatabase("flauve-gesichert", ["key"]);
+      if (!(await base.connect())) {
+        base = null;
+        if (mustLast) { state = "broken"; return; }
+        memory = { key: new Map(), scans: new Map(), pages: new Map(), photos: new Map() };
+      }
+      record = await getRaw("key", "key");
+      state = "ready";
+    } catch (error) {
+      console.warn(error);
+      state = "broken";
     }
-    record = await getRaw("key", "key");
-    return true;
+  }
+
+  /** Offen ist der Bereich immer nur in einem Fenster, sonst überschreiben sich die Änderungen. */
+  let letGo = null;
+  function hold() {
+    if (letGo || !navigator.locks) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      navigator.locks.request("flauve-gesichert", { ifAvailable: true }, (lock) => {
+        if (!lock) { resolve(false); return undefined; }
+        return new Promise((free) => { letGo = free; resolve(true); });
+      }).catch(() => resolve(true));
+    });
+  }
+
+  function lock() {
+    dataKey = null;
+    if (letGo) letGo();
+    letGo = null;
+  }
+
+  /** Führt work aus, wenn kein anderes Fenster den Bereich offen hat, und zwar mit dem neuesten Schlüsseleintrag. */
+  async function alone(work) {
+    if (state !== "ready") throw new Error("BROKEN");
+    if (!(await hold())) throw new Error("ELSEWHERE");
+    try {
+      record = await getRaw("key", "key");
+      return await work();
+    } finally {
+      if (!dataKey) lock();
+    }
   }
 
   async function getRaw(store, id) {
@@ -173,7 +215,7 @@ const Safe = (() => {
   const unwrap = async (secret, wrapped, purpose) => importData(await unseal(await keyFrom(secret, wrapped.salt), wrapped, purpose));
 
   const save = async (changes) => {
-    const next = { ...record, ...changes, id: "key" };
+    const next = { ...(await getRaw("key", "key") || record), ...changes, id: "key" };
     await putRaw([["key", next]]);
     record = next;
   };
@@ -189,47 +231,46 @@ const Safe = (() => {
   const isCode = (code, kind) => (kind === "digits" ? /^\d{4,8}$/ : /^[A-Za-z0-9]{4,8}$/).test(code);
 
   /** Legt den Bereich an. Ergebnis ist der Ersatzschlüssel, der nur jetzt sichtbar ist. */
-  async function create(code, kind) {
-    if (record) throw new Error("Gesichertes ist schon eingerichtet.");
+  const create = (code, kind) => alone(async () => {
+    if (record) throw new Error("EXISTS");
     if (!isCode(code, kind)) throw new Error("Der Code passt nicht.");
     dataKey = await importData(random(32));
     const recovery = newRecovery();
     try {
-      await save({ version: 1, kind, length: code.length, code: await wrap(code, "code"), recovery: await wrap(plainRecovery(recovery), "recovery"), passkey: null, fails: 0, until: 0 });
+      await save({ version: 1, kind, length: code.length, code: await wrap(code, "code"), recovery: await wrap(plainRecovery(recovery), "recovery"), passkey: null, noted: false, fails: 0, until: 0 });
     } catch (error) {
       dataKey = null;
       throw error;
     }
     return recovery;
-  }
+  });
 
   /** Sekunden, die nach falschen Versuchen noch zu warten sind. */
   const waiting = () => (record && record.until > Date.now() ? Math.ceil((record.until - Date.now()) / 1000) : 0);
 
-  async function attempt(secret, wrapped, purpose) {
-    record = await getRaw("key", "key") || record; // ein zweites Fenster zählt mit
-    if (!record || waiting() > 0) return false;
+  const unlock = (code) => alone(async () => {
+    if (!record) throw new Error("GONE");
+    if (waiting() > 0) return false;
     // Der Versuch zählt schon vorher. Wer die App mittendrin beendet, gewinnt dadurch keinen.
     const fails = (record.fails || 0) + 1;
     const wait = fails >= FREE_TRIES ? WAITS[Math.min(WAITS.length - 1, fails - FREE_TRIES)] : 0;
     await save({ fails, until: wait ? Date.now() + wait * 1000 : 0 });
     try {
-      dataKey = await unwrap(secret, wrapped, purpose);
+      dataKey = await unwrap(code, record.code, "code");
     } catch (error) {
       return false;
     }
     await save({ fails: 0, until: 0 });
     return true;
-  }
+  });
 
-  const unlock = (code) => attempt(code, record.code, "code");
   /** Der Ersatzschlüssel ist zu lang zum Durchprobieren. Er gilt deshalb auch während der Wartezeit. */
-  async function unlockWithRecovery(text) {
-    record = await getRaw("key", "key") || record;
+  const unlockWithRecovery = (text) => alone(async () => {
+    if (!record) throw new Error("GONE");
     try { dataKey = await unwrap(plainRecovery(text), record.recovery, "recovery"); } catch (error) { return false; }
     await save({ fails: 0, until: 0 });
     return true;
-  }
+  });
 
   async function changeCode(code, kind) {
     if (!isCode(code, kind)) throw new Error("Der Code passt nicht.");
@@ -238,7 +279,7 @@ const Safe = (() => {
 
   async function renewRecovery() {
     const recovery = newRecovery();
-    await save({ recovery: await wrap(plainRecovery(recovery), "recovery") });
+    await save({ recovery: await wrap(plainRecovery(recovery), "recovery"), noted: false });
     return recovery;
   }
 
@@ -276,36 +317,48 @@ const Safe = (() => {
       authenticatorSelection: { authenticatorAttachment: "platform", residentKey: "preferred", userVerification: "required" }, extensions: { prf: { eval: { first: salt } } }
     } });
     // Manche Geräte geben das Geheimnis erst beim zweiten Mal heraus.
-    const secret = secretOf(credential) || await askTouch(credential.rawId, salt);
-    if (!secret) throw new Error("NO_PRF");
-    const wrapped = await seal(await touchKey(secret), await crypto.subtle.exportKey("raw", needKey()), "touch");
-    await save({ passkey: { credential: credential.rawId, salt: salt.buffer, ...wrapped } });
+    pending = { id: credential.rawId, salt };
+    let secret = secretOf(credential);
+    if (!secret) {
+      // Safari verlangt dafür manchmal einen eigenen Tipp. Dann geht es mit finishTouch weiter.
+      try { secret = await askTouch(pending.id, salt); } catch (error) { if (error.name === "NotAllowedError") throw new Error("AGAIN"); throw error; }
+    }
+    await keepTouch(secret);
   }
 
+  let pending = null; // angelegter Passkey, dem noch das Geheimnis fehlt
+  async function keepTouch(secret) {
+    if (!secret) throw new Error("NO_PRF");
+    const wrapped = await seal(await touchKey(secret), await crypto.subtle.exportKey("raw", needKey()), "touch");
+    await save({ passkey: { credential: pending.id, salt: pending.salt.buffer, ...wrapped } });
+    pending = null;
+  }
+  const finishTouch = async () => keepTouch(await askTouch(pending.id, pending.salt));
+
   async function unlockWithTouch() {
-    const { passkey } = record;
-    const secret = await askTouch(passkey.credential, new Uint8Array(passkey.salt));
+    const { credential, salt } = record.passkey;
+    const secret = await askTouch(credential, new Uint8Array(salt)); // zuerst, solange der Tipp noch gilt
     if (!secret) return false;
-    dataKey = await importData(await unseal(await touchKey(secret), passkey, "touch"));
-    await save({ fails: 0, until: 0 });
-    return true;
+    return alone(async () => {
+      if (!record || !record.passkey) return false;
+      try { dataKey = await importData(await unseal(await touchKey(secret), record.passkey, "touch")); } catch (error) { return false; }
+      await save({ fails: 0, until: 0 });
+      return true;
+    });
   }
 
   /** Wirft alles weg, wenn weder Code noch Ersatzschlüssel bekannt sind. */
-  async function reset() {
+  const reset = () => alone(async () => {
     dataKey = null;
+    if (memory) for (const map of Object.values(memory)) map.clear();
+    else await base.run([...STORES, "key"], "readwrite", (t) => { for (const name of [...STORES, "key"]) t.objectStore(name).clear(); return undefined; });
     record = null;
-    if (memory) { for (const map of Object.values(memory)) map.clear(); return; }
-    await base.run([...STORES, "key"], "readwrite", (t) => { for (const name of [...STORES, "key"]) t.objectStore(name).clear(); return undefined; });
-  }
-
-  /** Vergisst den Schlüssel. Danach ist nichts mehr lesbar, bis wieder entsperrt wird. */
-  function lock() { dataKey = null; }
+  });
 
   return {
-    connect, isPossible, isAvailable: () => Boolean(base || memory), isLasting: () => Boolean(base), isOpen: () => dataKey !== null, isSetUp: () => record !== null,
-    settings: () => ({ kind: record ? record.kind : "digits", length: record ? record.length : 4, hasTouch: Boolean(record && record.passkey) }),
-    create, unlock, unlockWithRecovery, changeCode, renewRecovery, waiting, isCode, canUseTouch, addTouch, unlockWithTouch, removeTouch: () => save({ passkey: null }), reset, lock,
+    connect, isPossible, state: () => state, isAvailable: () => state === "ready", isLasting: () => Boolean(base), isOpen: () => dataKey !== null, isSetUp: () => record !== null,
+    settings: () => ({ kind: record ? record.kind : "digits", length: record ? record.length : 4, hasTouch: Boolean(record && record.passkey), isNoted: !record || record.noted !== false }),
+    create, unlock, unlockWithRecovery, changeCode, renewRecovery, waiting, isCode, canUseTouch, addTouch, finishTouch, unlockWithTouch, confirmRecovery: () => save({ noted: true }), removeTouch: () => save({ passkey: null }), reset, lock,
     scans, pages, photo, putPhoto, putScan, markDeleted, clear
   };
 })();

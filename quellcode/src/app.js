@@ -1073,7 +1073,7 @@ const Store = (() => {
         r.page.savedPicture = r.picture;
         r.page.savedContent = contentOf(r.data);
       }
-      Object.assign(target, { savedAs: key, savedCover: cover, savedContent: content, stored: true, count: entry.count, review: entry.review, bytes: entry.bytes, words: entry.words, cover });
+      Object.assign(target, { savedAs: key, savedCover: cover, savedContent: content, stored: true, count: entry.count, review: entry.review, bytes: entry.bytes, words: entry.words, open: entry.open, cover });
     }
 
     /** Nur was das PDF verändert. Reine Rechenergebnisse machen einen gesicherten Scan nicht wieder "ungesichert". */
@@ -1118,11 +1118,12 @@ const Store = (() => {
 
     /** Gibt einen weggelegten Scan frei, sobald alles gespeichert ist. */
     async function release(target) {
-      if (!canStore(target) || target === scan || !target.pages) return;
+      const isUsed = () => target === scan || !target.pages || (target.vault && (safe.isShown(target) || reader.isReading(target)));
+      if (!canStore(target) || isUsed()) return;
       waiting.add(target);
       await flush();
       if (waiting.has(target)) await flush();
-      if (target === scan || target.failed || !target.pages || target.pages.some((page) => page.file || isOpen(page))) return;
+      if (isUsed() || target.failed || target.pages.some((page) => page.file || isOpen(page))) return;
       const { pages } = target;
       target.pages = null;
       for (const page of pages) {
@@ -1172,7 +1173,7 @@ const Store = (() => {
       return pages;
     }
 
-    const hasUnsaved = () => loadedScans().some((target) => target.pages.length > 0 &&
+    const hasUnsaved = () => safe.hasWaiting() || loadedScans().some((target) => target.pages.length > 0 &&
       (!canStore(target) || (target.vault && !Safe.isLasting()) || target.failed || waiting.has(target) || target.pages.some((page) => page.file)));
 
     // Beim Wechsel in eine andere App kann iPadOS die Seite jederzeit beenden: sofort speichern.
@@ -1188,6 +1189,19 @@ const Store = (() => {
 
     return { schedule, flush, release, load, tidy, hasUnsaved, forgetSaved };
   })();
+
+  /** Lädt die Seiten eines Scans, auch wenn zwei Stellen sie gleichzeitig brauchen, nur einmal. */
+  const loading = new Map();
+  function ensurePages(entry) {
+    if (entry.pages) return Promise.resolve(entry.pages);
+    if (!loading.has(entry)) {
+      loading.set(entry, saver.load(entry).then((pages) => { entry.pages = entry.pages || pages; return entry.pages; }).finally(() => loading.delete(entry)));
+    }
+    return loading.get(entry);
+  }
+
+  /** Was beim Sperren sofort enden muss: laufende Ausgabe, Texterkennung, Zuschneiden. */
+  const onLock = [];
 
   /** Merkt sich den offenen Scan, damit die App nach einer Unterbrechung dort weitermacht. */
   const openLastTime = SETTINGS.read("offen");
@@ -1208,6 +1222,8 @@ const Store = (() => {
     const previous = scan;
     scan = createScan(previous, vault);
     scan.name = freshName();
+    if (vault) shelfView = "safe";
+    else if (shelfView === "safe") shelfView = "home";
     library.unshift(scan);
     claim(scan.id);
     if (previous.pages && !previous.pages.some((page) => isOpen(page) || isDirty(page))) saver.release(previous);
@@ -1251,7 +1267,7 @@ const Store = (() => {
           if (!quietly) showToast("Dieser Scan ist gerade in einem anderen Fenster offen.");
           return;
         }
-        if (!target.pages) target.pages = await saver.load(target);
+        await ensurePages(target);
       } catch (error) {
         console.error(error);
         showToast("Dieser Scan ließ sich nicht öffnen. Bitte noch einmal versuchen.");
@@ -1266,6 +1282,7 @@ const Store = (() => {
       bindScan();
     }
     if (scan.vault) shelfView = "safe";
+    else if (shelfView === "safe") shelfView = "home";
     if (scan.pages.length === 0) {
       showToast("In diesem Scan sind keine Seiten mehr.");
       return;
@@ -1826,8 +1843,9 @@ const Store = (() => {
   }
 
   async function startLibrary() {
-    await Safe.connect().then(() => renderSafeEntry(), (error) => console.warn(error));
-    if (!(await Store.connect())) {
+    const lasting = await Store.connect();
+    safe.connect(lasting);
+    if (!lasting) {
       showUsage();
       return;
     }
@@ -1860,18 +1878,30 @@ const Store = (() => {
 
   /** Ein Scan darf nur in einem Fenster offen sein, sonst überschreiben sich die Änderungen. */
   let unlock = null;
-  function claim(id) {
-    if (!navigator.locks || !Store.isAvailable()) return Promise.resolve(true);
+  let claimed = "";
+  /** Sperrt einen Scan für andere Fenster. Ergebnis: Funktion zum Freigeben, oder null, wenn er dort offen ist. */
+  function hold(id) {
+    if (!navigator.locks || !Store.isAvailable()) return Promise.resolve(() => undefined);
     return new Promise((resolve) => {
       navigator.locks.request(`autodocscanner-${id}`, { ifAvailable: true }, (lock) => {
-        if (!lock) { resolve(false); return undefined; }
-        return new Promise((free) => {
-          resolve(true);
-          if (unlock) unlock();
-          unlock = free;
-        });
-      }).catch(() => resolve(true));
+        if (!lock) { resolve(null); return undefined; }
+        return new Promise((free) => { resolve(free); });
+      }).catch(() => resolve(() => undefined));
     });
+  }
+  async function claim(id) {
+    if (claimed === id) return true;
+    const free = await hold(id);
+    if (!free) return false;
+    if (unlock) unlock();
+    unlock = free;
+    claimed = id;
+    return true;
+  }
+  function unclaim() {
+    if (unlock) unlock();
+    unlock = null;
+    claimed = "";
   }
 
   $("home-button").addEventListener("click", goHome);
@@ -1884,7 +1914,7 @@ const Store = (() => {
     if (skipped > 0) showToast(skipped === 1 ? "1 Datei ist kein Bild und wurde übersprungen." : `${skipped} Dateien sind keine Bilder und wurden übersprungen.`);
     if (images.length === 0) return;
     // Wer aus "Gesichertes" heraus fotografiert hat und inzwischen gesperrt wurde, soll das Foto dort wiederfinden.
-    if (view === "safe" && !safe.isOpen() && safe.isAwaited()) { safe.after(() => addFiles(images)); return; }
+    if (view === "safe" && !safe.isOpen() && safe.isAwaited()) { safe.keepFiles(images); return; }
     const inside = view === "safe" && safe.isOpen();
     if (view !== "scan" && !(more && inside && scan.vault)) beginScan(inside);
     if (!scan.pages.some(isOpen)) scan.total = 0;
@@ -1930,7 +1960,10 @@ const Store = (() => {
           updateTile(page);
           renderSummary();
         }
+        taskOwner = page.scan;
         await guarded(page, task.run);
+        taskOwner = null;
+        for (const resolve of taskWaiters.splice(0)) resolve();
         saver.schedule(page.scan);
         if (wasWaiting) renderSummary();
         if (page.scan !== scan && !page.scan.pages.some((other) => isOpen(other) || isDirty(other))) saver.release(page.scan);
@@ -1947,6 +1980,10 @@ const Store = (() => {
   }
 
   const idleWaiters = [];
+  let taskOwner = null;
+  const taskWaiters = [];
+  /** Wartet nur auf die Seite aus "Gesichertes", die gerade berechnet wird, nicht auf die ganze Schlange. */
+  const whenVaultIdle = () => (taskOwner && taskOwner.vault ? new Promise((resolve) => taskWaiters.push(resolve)) : Promise.resolve());
   const whenIdle = () => (pumping ? new Promise((resolve) => idleWaiters.push(resolve)) : Promise.resolve());
 
   async function guarded(page, task) {
@@ -2093,7 +2130,10 @@ const Store = (() => {
     if (!file || !swapping) return;
     const { page, done } = swapping;
     swapping = null;
-    if (!scan.pages.includes(page)) return;
+    if (!scan.pages.includes(page)) {
+      if (view === "safe") addFiles([file]); // inzwischen gesperrt: Das neue Foto geht nicht verloren
+      return;
+    }
     if (done) done();
     replacePhoto(page, file);
   });
@@ -2234,7 +2274,7 @@ const Store = (() => {
     if (page.note) notes.push(page.note);
     if (page.spreadIndex >= 0) notes.push(page.spreadIndex === 0 ? "linke Buchseite" : "rechte Buchseite");
     if (page.bend) notes.push("glattgezogen");
-    if (page.look) notes.push(MODES.find((mode) => mode.id === page.look.mode).name);
+    if (page.look) notes.push([GENTLE, ...MODES].find((mode) => mode.id === page.look.mode).name);
     return notes.join(", ");
   }
 
@@ -3002,6 +3042,7 @@ const Store = (() => {
       Engine.run("closeEditor");
       if (dialog.open) dialog.close();
     }
+    onLock.push(() => { if (dialog.open) close(); });
 
     function apply() {
       const geometryChanged = draft.flatten !== flattenOf(page) || draft.rotation !== page.rotation || draft.format !== page.format || draft.size !== page.size ||
@@ -3437,6 +3478,7 @@ const Store = (() => {
       progress(0, 1, "Wird vorbereitet");
       try {
         await whenIdle();
+        if (aborted) return;
         const selection = scan.pages.filter(isUsable);
         const rendered = [];
         for (let i = 0; i < selection.length; i++) {
@@ -3444,6 +3486,7 @@ const Store = (() => {
           try {
             rendered.push(await renderPage(selection[i], settings));
           } catch (error) {
+            if (aborted) return;
             console.error(error);
             const reason = error && error.message ? ` ${error.message}` : "";
             throw new Error(`Seite ${scan.pages.indexOf(selection[i]) + 1} konnte nicht erstellt werden.${reason}`);
@@ -3549,6 +3592,14 @@ const Store = (() => {
       }
     }
 
+    onLock.push(() => {
+      aborted = true;
+      release();
+      $("export-name").value = "";
+      $("export-result").textContent = "";
+      $("export-pages").textContent = "";
+      $("export-cover").removeAttribute("src");
+    });
     $("export-open").addEventListener("click", (event) => {
       if (!IN_PREVIEW) return;
       event.preventDefault();
@@ -3770,8 +3821,8 @@ const Store = (() => {
       progress(0, 1, "Sprachen werden geladen");
       try {
         await whenIdle();
-        const selection = scan.pages.filter(isUsable);
         if (aborted) return;
+        const selection = scan.pages.filter(isUsable);
         $("text-skip").hidden = selection.length < 2 && !unlimited;
         for (let i = 0; i < selection.length; i++) {
           const page = selection[i];
@@ -3782,6 +3833,7 @@ const Store = (() => {
         }
         results = selection.map((page) => ({ page, number: scan.pages.indexOf(page) + 1 }));
         for (const page of selection) updateTile(page); // zeigt "Steht kopf" auch im Stapel
+        if (aborted) return;
         showResults();
       } catch (error) {
         if (aborted) return;
@@ -3947,6 +3999,7 @@ const Store = (() => {
       TextEngine.stop();
     }
 
+    onLock.push(() => { abort(); results = []; });
     $("text-button").addEventListener("click", () => {
       if (running || exporting) showToast("Der vorherige Vorgang wird noch beendet. Bitte gleich noch einmal tippen.");
       else open();
@@ -4187,6 +4240,7 @@ const Store = (() => {
     }
 
     function open() {
+      safe.mark();
       shots = [];
       showShots();
       $("camera-light").hidden = true;
@@ -4231,16 +4285,19 @@ const Store = (() => {
    * ---------------------------------------------------------- */
 
   const READ_LANGUAGES = ["deu", "eng"];
-  const readWords = (segmentation) => (image) => TextEngine.run("recognize", { image, languages: READ_LANGUAGES, words: true, segmentation });
+  const readWords = (segmentation, isStopped = () => false) => (image) => {
+    if (isStopped()) throw new Error("ABORTED");
+    return TextEngine.run("recognize", { image, languages: READ_LANGUAGES, words: true, segmentation });
+  };
 
   /** Findet die Richtung und liest die Seite einmal ganz. */
-  async function readOnce(page, source) {
-    const { turn, sure } = await findDirection(page, source, readWords(3));
-    let best = await readFully(page, source, turn, readWords(3));
+  async function readOnce(page, source, read) {
+    const { turn, sure } = await findDirection(page, source, read);
+    let best = await readFully(page, source, turn, read);
     let clear = sure;
     if (!sure && (best.good < 12 || isGarbled(best))) {
       for (const other of [2, 1, 3, 0].filter((t) => t !== turn)) {
-        const result = await readFully(page, source, other, readWords(3));
+        const result = await readFully(page, source, other, read);
         clear = Math.max(result.good, best.good) >= 12 && Math.max(result.good, best.good) >= 3 * Math.min(result.good, best.good);
         if (result.good > best.good) best = result;
         if (best.good >= 12 && !isGarbled(best)) break;
@@ -4253,6 +4310,8 @@ const Store = (() => {
     let busy = false;
     let now = null; // { entry, page } gerade gelesen
     let waiting = [];  // wer auf das Ende des Abbruchs wartet
+    let working = null; // Dokument, dessen Seiten gerade gebraucht werden
+    const isStopped = () => waiting.length > 0;
 
     // Wörter platzsparend: [Text, Sicherheit, x, y, Breite, Höhe, Zeile]
     const fold = ({ width, height, words }) => ({ width, height, words: words.map((w) => [w.text, Math.round(w.sure), Math.round(w.x), Math.round(w.y), Math.round(w.w), Math.round(w.h), w.line]) });
@@ -4268,8 +4327,8 @@ const Store = (() => {
     async function readPage(page) {
       const source = await Images.readPixels(await photoOf(page), 8192);
       const frame = textFrame(page), before = page.rotation;
-      const first = await readOnce(page, source);
-      const second = await readFully(page, source, first.turn, readWords(6), { ...GENTLE_LOOK });
+      const first = await readOnce(page, source, readWords(3, isStopped));
+      const second = await readFully(page, source, first.turn, readWords(6, isStopped), { ...GENTLE_LOOK });
       if (textFrame(page) !== frame || page.rotation !== before) return; // inzwischen neu zugeschnitten, dann gleich noch einmal
       page.reading = { frame, rotation: (before + first.turn) % 4, first: fold(first), second: fold(second) };
       page.text = { frame, languages: READ_LANGUAGES, value: first.text, confidence: first.confidence, garbled: isGarbled(first), upright: first.clear ? (before + first.turn) % 4 : null };
@@ -4298,7 +4357,7 @@ const Store = (() => {
 
     async function readEntry(entry) {
       if (!entry.pages) {
-        entry.pages = await saver.load(entry);
+        await ensurePages(entry);
         if (entry.pages.some(isOpen)) { pump(); return; } // danach geht es hier weiter
       }
       for (const page of entry.pages.filter((other) => isUsable(other) && !isRead(other))) {
@@ -4313,7 +4372,6 @@ const Store = (() => {
       if (!entry.summary) entry.unreadable = true;
       saver.schedule(entry);
       safe.update(entry);
-      if (entry !== scan && !safe.isShown(entry)) await saver.release(entry);
     }
 
     async function wake() {
@@ -4326,7 +4384,10 @@ const Store = (() => {
           const entry = open.find((other) => safe.isShown(other)) || open[0];
           if (!entry) break;
           failed = entry;
+          working = entry;
           await readEntry(entry);
+          working = null;
+          if (entry !== scan && !safe.isShown(entry) && !waiting.length) await saver.release(entry);
           failed = null;
           if (pumping) break;
         }
@@ -4338,6 +4399,7 @@ const Store = (() => {
         }
       } finally {
         now = null;
+        working = null;
         busy = false;
         const stopped = waiting.length > 0;
         for (const resolve of waiting.splice(0)) resolve();
@@ -4355,7 +4417,7 @@ const Store = (() => {
       await done;
     }
 
-    return { wake, stop, compute, isRead, isBusy: () => busy, current: () => now };
+    return { wake, stop, compute, isRead, isReading: (entry) => working === entry, current: () => now };
   })();
 
   /* ---------- Art und Angaben für die Anzeige ---------- */
@@ -4383,6 +4445,8 @@ const Store = (() => {
     const IDLE = 120000;       // so lange ohne Berührung, dann wird gesperrt
     const GRACE = 180000;      // so lange darf die Kamera oder die Fotoauswahl im Vordergrund sein
     let locking = null;
+    let moving = null;         // laufender Umzug, den das Sperren abwarten muss
+    let waitingFiles = [];     // Fotos, die nach dem Entsperren gescannt werden
     let shown = null;          // offenes Dokument
     let kind = "all";          // Filter der Liste
     let gate = "";             // "create", "repeat", "recovery", "code", "rescue", "newcode", "newrepeat"
@@ -4408,14 +4472,21 @@ const Store = (() => {
       const inside = view === "safe" || (view === "scan" && scan.vault);
       // Offene Fenster können Geschütztes zeigen. Die Ansicht wechselt sofort, aufgeräumt wird danach.
       if (inside) for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+      if (scan.vault) for (const stop of onLock) stop();
       popups.close();
       $("toast").hidden = true;
+      $("toast").firstElementChild.textContent = "";
+      $("gate-recovery").textContent = "";
+      $("ask-input").value = "";
+      firstCode = "";
+      forgetSharp();
       const stopped = reader.stop();
       let finish;
       locking = new Promise((resolve) => { finish = resolve; });
       shown = null;
       gate = "";
       if (scan.vault) {
+        unclaim();
         scan = createScan();
         scan.name = freshName();
         bindScan();
@@ -4424,12 +4495,14 @@ const Store = (() => {
       renderStack();
       (async () => {
         await stopped;
-        await whenIdle();
+        while (moving) await moving;
+        await whenVaultIdle();
         await saver.flush();
         for (const entry of library.filter((other) => other.vault)) {
           if (entry.deleted) { forget(entry); continue; }
           if (entry.pages) await saver.release(entry);
-          if (entry.pages && entry.pages.some((page) => page.file)) continue; // nicht gespeichert: bleibt verborgen im Arbeitsspeicher
+          // Nicht gespeichert: bleibt verborgen im Arbeitsspeicher, nach dem Entsperren gibt es einen neuen Versuch.
+          if (entry.pages && entry.pages.length && (entry.failed || !entry.stored || entry.pages.some((page) => page.file))) continue;
           dropPictures(entry);
           library = library.filter((other) => other !== entry);
         }
@@ -4454,9 +4527,15 @@ const Store = (() => {
     }
 
     /** Kamera und Fotoauswahl schicken die App auf manchen Geräten kurz in den Hintergrund. */
-    function expectAway() { graceUntil = Date.now() + GRACE; }
+    function expectAway() { graceFrom = Date.now(); graceUntil = graceFrom + GRACE; }
+    /** Merkt sich, ob die Fotos, die jetzt kommen, nach "Gesichertes" gehören. */
+    function mark() { awaited = isOpen() && (view === "safe" || Boolean(scan.vault)); }
 
-    for (const type of ["pointerdown", "keydown", "wheel"]) document.addEventListener(type, () => { lastTouch = Date.now(); }, { capture: true, passive: true });
+    let graceFrom = 0;
+    for (const type of ["pointerdown", "keydown", "wheel"]) document.addEventListener(type, () => {
+      lastTouch = Date.now();
+      if (Date.now() - graceFrom > 1500) graceUntil = 0; // wer die Seite berührt, ist aus der Fotoauswahl zurück
+    }, { capture: true, passive: true });
     setInterval(() => {
       if (!isOpen() || Date.now() - lastTouch < IDLE || Date.now() < graceUntil || $("camera").open || pumping || exporting) return;
       lock();
@@ -4475,15 +4554,28 @@ const Store = (() => {
       document.documentElement.classList.remove("covered");
     });
     for (const id of ["photos-input", "camera-input", "swap-input", "replace-input"]) {
-      $(id).addEventListener("click", () => { awaited = isOpen() && view === "safe"; if (Safe.isOpen()) expectAway(); });
+      $(id).addEventListener("click", () => { mark(); if (Safe.isOpen()) expectAway(); });
       for (const type of ["change", "cancel"]) $(id).addEventListener(type, () => { if (!document.hidden) graceUntil = 0; lastTouch = Date.now(); });
     }
 
     /* ----- Entsperren und Einrichten ----- */
 
+    async function connect(lasting) {
+      await Safe.connect(lasting);
+      gate = "";
+      render();
+    }
+
     async function loadAll() {
       for (const record of await Safe.scans()) {
         if (record.deleted || !record.count) { Safe.clear(record.id).catch((error) => console.warn(error)); continue; }
+        // Beendet mitten im Verschieben: Der Scan liegt in beiden Ablagen. Die jüngere Fassung bleibt.
+        const twin = library.find((entry) => entry.id === record.id && !entry.vault);
+        if (twin) {
+          if (twin.pages || twin.changed > record.changed) { await Safe.clear(record.id); continue; }
+          library = library.filter((entry) => entry !== twin);
+          await Store.clear(twin.id);
+        }
         if (library.some((entry) => entry.id === record.id)) continue;
         library.push({ ...createScan(null, true), ...record, vault: true, pages: null, stored: true, cover: record.cover ? new Blob([record.cover], { type: "image/jpeg" }) : null });
       }
@@ -4493,11 +4585,23 @@ const Store = (() => {
       firstCode = "";
       gate = "";
       lastTouch = Date.now();
+      // Wer während des Entsperrens schon weitergegangen ist, soll keinen offenen Bereich zurücklassen.
+      if (view !== "safe" || document.hidden) { lock(); return; }
+      if (!Safe.settings().isNoted) {
+        $("gate-recovery").textContent = await Safe.renewRecovery();
+        showGate("recovery");
+        render();
+        return;
+      }
       try { await loadAll(); } catch (error) { console.error(error); showToast("„Gesichertes“ ließ sich nicht vollständig lesen."); }
-      const then = afterwards;
+      if (!isOpen()) return;
+      for (const entry of library.filter((other) => other.vault && other.pages)) saver.schedule(entry);
+      const then = afterwards, files = waitingFiles;
       afterwards = null;
+      waitingFiles = [];
       render();
       reader.wake();
+      if (files.length) addFiles(files);
       if (then) then();
     }
 
@@ -4519,7 +4623,7 @@ const Store = (() => {
         newcode: ["Neuer Code", "Der alte Code gilt danach nicht mehr.", "Weiter"],
         newrepeat: ["Neuen Code wiederholen", "Zur Sicherheit noch einmal.", "Speichern"],
         recovery: ["Dein Ersatzschlüssel", "Schreib ihn auf und leg ihn getrennt vom Gerät ab. Er öffnet „Gesichertes“, falls du den Code vergisst, und wird nur jetzt gezeigt.", "Ich habe ihn notiert"],
-        code: ["„Gesichertes“ ist gesperrt", afterwards ? "Zum Verschieben bitte zuerst entsperren." : "", "Entsperren"],
+        code: ["„Gesichertes“ ist gesperrt", waitingFiles.length ? "Deine Fotos warten. Nach dem Entsperren geht es weiter." : afterwards ? "Zum Verschieben bitte zuerst entsperren." : "", "Entsperren"],
         rescue: ["Ersatzschlüssel eingeben", "24 Zeichen, die Striche sind egal. Danach wählst du einen neuen Code.", "Weiter"]
       }[gate];
       $("gate-title").textContent = texts[0];
@@ -4579,7 +4683,9 @@ const Store = (() => {
         } else if (gate === "repeat" || gate === "newrepeat") {
           if (value !== firstCode) { showGate(gate === "repeat" ? "create" : "newcode"); remark("Die beiden Codes waren verschieden. Bitte noch einmal."); return; }
           if (gate === "repeat") {
-            $("gate-recovery").textContent = await Safe.create(firstCode, wish.kind);
+            const recovery = await Safe.create(firstCode, wish.kind);
+            if (view !== "safe" || document.hidden) { lock(); return; } // der Ersatzschlüssel kommt nach dem Entsperren
+            $("gate-recovery").textContent = recovery;
             showGate("recovery");
           } else {
             await Safe.changeCode(firstCode, wish.kind);
@@ -4588,6 +4694,7 @@ const Store = (() => {
           }
           firstCode = "";
         } else if (gate === "recovery") {
+          await Safe.confirmRecovery();
           $("gate-recovery").textContent = "";
           await entered();
         } else if (gate === "code") {
@@ -4595,16 +4702,23 @@ const Store = (() => {
           if (await Safe.unlock(value)) await entered();
           else { isWrong("Der Code stimmt nicht."); showWaiting(); }
         } else if (gate === "rescue") {
-          if (await Safe.unlockWithRecovery(value)) { wish = { ...Safe.settings() }; showGate("newcode"); }
+          if (await Safe.unlockWithRecovery(value)) {
+            if (view !== "safe" || document.hidden) { lock(); return; } wish = { ...Safe.settings() }; showGate("newcode"); }
           else remark("Dieser Ersatzschlüssel passt nicht.");
         }
       } catch (error) {
-        console.error(error);
-        remark("Das hat nicht geklappt. Bitte noch einmal versuchen.");
+        explain(error);
       } finally {
         working = false;
         if (gate !== "code" || !Safe.waiting()) $("gate-go").disabled = false;
       }
+    }
+
+    function explain(error) {
+      if (error.message === "EXISTS" || error.message === "GONE") { gate = ""; render(); remark("In einem anderen Fenster hat sich etwas geändert. Bitte noch einmal."); return; }
+      if (error.message === "ELSEWHERE") { remark("„Gesichertes“ ist gerade in einem anderen Fenster offen. Bitte dort sperren."); return; }
+      console.error(error);
+      remark("Das hat nicht geklappt. Bitte noch einmal versuchen.");
     }
 
     const selectKind = radioGroup($("gate-kind"), (value) => { wish.kind = value; showGate(); });
@@ -4642,7 +4756,7 @@ const Store = (() => {
           remark("Alle Dokumente darin sind danach endgültig weg.");
           return;
         }
-        await Safe.reset();
+        try { await Safe.reset(); } catch (error) { explain(error); return; }
         library = library.filter((entry) => !entry.vault);
         gate = "";
         render();
@@ -4654,7 +4768,8 @@ const Store = (() => {
         else remark("Bitte den Code eingeben.");
       } catch (error) {
         console.warn(error);
-        remark(error.name === "NotAllowedError" ? "Abgebrochen. Du kannst auch den Code eingeben." : "Bitte den Code eingeben.");
+        if (error.message === "ELSEWHERE" || error.message === "GONE") explain(error);
+        else remark(error.name === "NotAllowedError" ? "Abgebrochen. Du kannst auch den Code eingeben." : "Bitte den Code eingeben.");
       }
     });
 
@@ -4709,9 +4824,8 @@ const Store = (() => {
       $("safe-pages").scrollTop = 0;
       if (!entry.pages) {
         try {
-          const pages = await saver.load(entry);
+          await ensurePages(entry);
           if (!isOpen()) return;
-          entry.pages = pages;
         } catch (error) {
           console.error(error);
           showToast("Dieses Dokument ließ sich nicht öffnen.");
@@ -4728,10 +4842,14 @@ const Store = (() => {
       const entry = shown;
       shown = null;
       chosenFact = "";
+      forgetSharp();
+      render();
+      if (entry && entry !== scan && entry.pages && !entry.pages.some((page) => isOpenPage(page) || isDirty(page))) saver.release(entry);
+    }
+
+    function forgetSharp() {
       for (const { url } of sharpUrls.values()) URL.revokeObjectURL(url);
       sharpUrls.clear();
-      render();
-      if (entry && entry !== scan && entry.pages && !entry.pages.some((page) => isOpenPage(page) || isDirty(page)) && !(reader.current() && reader.current().entry === entry)) saver.release(entry);
     }
 
     function stateOf(entry) {
@@ -4905,71 +5023,104 @@ const Store = (() => {
 
     /* ----- Verschieben und Trennen ----- */
 
-    /** Holt alle Fotos in den Arbeitsspeicher, damit sie in der anderen Ablage neu gespeichert werden können. */
-    async function lift(entry) {
-      if (!entry.pages) entry.pages = await saver.load(entry);
-      await whenIdle();
-      const files = new Map();
-      for (const page of entry.pages) {
-        if (page.file) continue;
-        if (!files.has(page.photoId)) files.set(page.photoId, await photoOf(page));
-        page.file = files.get(page.photoId);
-      }
+    /** Umzüge laufen nacheinander. Das Sperren wartet, bis sie fertig sind. */
+    async function move(work) {
+      while (moving) await moving;
+      const job = work();
+      moving = job.catch(() => undefined);
+      try { return await job; } finally { moving = null; }
     }
 
-    /** Legt einen Scan in die andere Ablage um. Erst wenn dort alles liegt, verschwindet er hier. */
-    async function relocate(entry, vault) {
-      await saver.flush();
-      await lift(entry);
+    /**
+     * Holt alle Fotos in den Arbeitsspeicher und ruft dann ohne weitere Pause change auf. Bis dahin darf das
+     * automatische Speichern die Fotos noch freigeben, danach schreibt es schon in die neue Ablage.
+     */
+    async function lift(entry, change) {
+      await ensurePages(entry);
+      const files = new Map();
+      for (;;) {
+        for (const page of [...entry.pages]) if (!files.has(page.photoId)) files.set(page.photoId, await photoOf(page));
+        await saver.flush();
+        if (entry.pages.every((page) => files.has(page.photoId))) break;
+      }
+      for (const page of entry.pages) page.file = files.get(page.photoId);
+      change();
+      return files;
+    }
+
+    const isSaved = (entry) => !storeOf(entry).isAvailable() || (!entry.failed && entry.stored);
+
+    /** Legt einen Scan in die andere Ablage um. Erst wenn dort nachweislich alles liegt, verschwindet er hier. */
+    async function relocate(entry, vault, change, back) {
+      if (vault && !Safe.isLasting() && Store.isAvailable()) throw new Error("Kein dauerhafter Speicher");
       const from = storeOf(entry), wasStored = entry.stored;
-      entry.vault = vault;
-      saver.forgetSaved(entry);
-      entry.failed = false;
-      saver.schedule(entry);
-      await saver.flush();
-      if (storeOf(entry).isAvailable() && (entry.failed || !entry.stored)) {
+      const files = await lift(entry, () => {
+        change();
+        entry.vault = vault;
+        saver.forgetSaved(entry);
+        entry.failed = false;
+      });
+      const to = storeOf(entry);
+      try {
+        saver.schedule(entry);
+        await saver.flush();
+        if (!isSaved(entry)) throw new Error("Nicht gespeichert");
+        if (to.isAvailable()) for (const id of files.keys()) await to.photo(id);
+      } catch (error) {
         entry.vault = !vault;
+        back();
+        for (const page of entry.pages) page.file = files.get(page.photoId) || page.file;
         saver.forgetSaved(entry);
         entry.stored = wasStored;
+        entry.failed = false;
         saver.schedule(entry);
-        throw new Error("Nicht gespeichert");
+        await to.clear(entry.id).catch((other) => console.warn(other)); // keine halben Kopien zurücklassen
+        throw error;
       }
       if (wasStored && from.isAvailable()) await from.clear(entry.id);
     }
 
-    /** Merkt sich, was nach dem Entsperren geschehen soll. */
-    function after(job) {
-      awaited = false;
-      afterwards = job;
-      showGate(Safe.isSetUp() ? "code" : "create");
-      $("gate-text").hidden = false;
-      $("gate-text").textContent = "Deine Fotos warten. Nach dem Entsperren geht es weiter.";
+    /** Fotos für "Gesichertes", die erst nach dem Sperren ankamen. */
+    function keepFiles(files) {
+      waitingFiles.push(...files);
+      if (gate !== "code" || !$("gate-code").value) showGate(Safe.isSetUp() ? "code" : "create");
     }
 
     /** Verschiebt normale Scans hierher. Ist gesperrt oder noch nichts eingerichtet, geht es danach weiter. */
     function moveIn(list) {
       const wanted = list.filter((entry) => !entry.vault && !entry.deleted);
       if (!wanted.length) return;
-      const job = async () => {
+      const job = () => move(async () => {
+        let done = 0;
         try {
           for (const entry of wanted) {
-            if (!entry.pages) entry.pages = await saver.load(entry);
-            // Unveränderte Farbeinstellung: auch hier nur schonend ausgleichen.
-            if (sameLook(entry.look, DEFAULT_LOOK)) { entry.look = { ...GENTLE_LOOK }; for (const page of entry.pages) if (!page.look) page.version++; }
-            entry.titled = !/^Scan \d/.test(entry.name);
-            entry.folder = "";
-            await relocate(entry, true);
+            const free = entry.id === claimed ? () => undefined : await hold(entry.id);
+            if (!free) throw new Error("ELSEWHERE");
+            try {
+              const { look, folder, titled } = entry;
+              await relocate(entry, true, () => {
+                // Unveränderte Farbeinstellung: auch hier nur schonend ausgleichen.
+                if (sameLook(look, DEFAULT_LOOK)) { entry.look = { ...GENTLE_LOOK }; for (const page of entry.pages) if (!page.look) page.version++; }
+                entry.titled = !/^Scan \d/.test(entry.name);
+                entry.folder = "";
+              }, () => {
+                if (entry.look !== look) for (const page of entry.pages) if (!page.look) page.version++;
+                Object.assign(entry, { look, folder, titled });
+              });
+              done++;
+            } finally { free(); }
           }
-          if (wanted.length === 1) show(wanted[0]);
-          showToast(wanted.length === 1 ? "Liegt jetzt nur noch in „Gesichertes“." : `${wanted.length} Scans liegen jetzt nur noch in „Gesichertes“.`);
+          if (isOpen() && view === "safe") {
+            if (wanted.length === 1) show(wanted[0]);
+            showToast(wanted.length === 1 ? "Liegt jetzt nur noch in „Gesichertes“." : `${wanted.length} Scans liegen jetzt nur noch in „Gesichertes“.`);
+          }
         } catch (error) {
           console.error(error);
-          showToast("Das Verschieben hat nicht geklappt. Der Scan ist noch am alten Platz.");
+          showToast(error.message === "ELSEWHERE" ? "Der Scan ist noch in einem anderen Fenster offen. Bitte dort schließen."
+            : done ? `Nur ${done} von ${wanted.length} Scans verschoben. Der Rest ist noch am alten Platz.` : "Das Verschieben hat nicht geklappt. Der Scan ist noch am alten Platz.");
         }
-        pump();
-        render();
-        reader.wake();
-      };
+        setTimeout(() => { pump(); render(); reader.wake(); }, 0);
+      });
       goTo("safe");
       if (isOpen()) { job(); return; }
       afterwards = job;
@@ -4977,65 +5128,78 @@ const Store = (() => {
       render();
     }
 
-    async function moveOut(entry) {
+    const moveOut = (entry) => move(async () => {
       hide();
       try {
         await reader.stop();
-        if (!entry.pages) entry.pages = await saver.load(entry);
-        const readings = entry.pages.map((page) => page.reading);
-        const { summary } = entry;
-        for (const page of entry.pages) page.reading = null;
-        entry.summary = null;
-        entry.hinted = true; // nicht gleich wieder vorschlagen
-        try { await relocate(entry, false); } catch (error) {
-          entry.pages.forEach((page, i) => { page.reading = readings[i]; });
-          entry.summary = summary;
-          throw error;
-        }
+        await ensurePages(entry);
+        const readings = new Map(entry.pages.map((page) => [page, page.reading]));
+        const { summary, hinted } = entry;
+        await relocate(entry, false, () => {
+          for (const page of entry.pages) page.reading = null;
+          entry.summary = null;
+          entry.hinted = true; // nicht gleich wieder vorschlagen
+        }, () => {
+          for (const page of entry.pages) page.reading = readings.get(page) || null;
+          Object.assign(entry, { summary, hinted });
+        });
         showToast("Liegt jetzt ungeschützt bei den normalen Scans.");
       } catch (error) {
         console.error(error);
         showToast("Das Verschieben hat nicht geklappt. Das Dokument ist noch hier.");
       }
       render();
-    }
+    });
 
     /** Macht aus mehreren Fotos einzelne Dokumente. Buchseiten aus einem Foto bleiben beisammen. */
-    async function split(entry) {
+    const split = (entry) => move(async () => {
       try {
         await reader.stop();
+        await whenVaultIdle();
+        const all = [], fresh = [];
+        const files = await lift(entry, () => {
+          all.push(...entry.pages);
+          const groups = new Map();
+          for (const page of all) groups.set(page.photoId, [...(groups.get(page.photoId) || []), page]);
+          const [first, ...others] = groups.values();
+          entry.pages = first;
+          for (const pages of others) {
+            const single = createScan(entry, true);
+            Object.assign(single, { look: { ...entry.look }, created: entry.created, name: freshName(), pages });
+            for (const page of pages) page.scan = single;
+            saver.forgetSaved(single);
+            library.unshift(single);
+            fresh.push(single);
+          }
+        });
+        for (const single of fresh) saver.schedule(single);
         await saver.flush();
-        await lift(entry);
-        const groups = new Map();
-        for (const page of entry.pages) groups.set(page.photoId, [...(groups.get(page.photoId) || []), page]);
-        const [, ...others] = groups.values();
-        for (const pages of others) {
-          const fresh = createScan(entry, true);
-          fresh.look = { ...entry.look };
-          fresh.created = entry.created;
-          fresh.name = freshName();
-          fresh.pages = pages;
-          for (const page of pages) page.scan = fresh;
-          saver.forgetSaved(fresh);
-          library.unshift(fresh);
-          saver.schedule(fresh);
+        if (!fresh.every(isSaved)) {
+          // Speicher voll: alles bleibt beisammen, wie es war.
+          for (const page of all) { page.scan = entry; page.file = files.get(page.photoId); }
+          entry.pages = all;
+          saver.forgetSaved(entry);
+          entry.stored = true;
+          library = library.filter((other) => !fresh.includes(other));
+          saver.schedule(entry);
+          await saver.flush();
+          if (isSaved(entry)) for (const single of fresh) await Safe.clear(single.id);
+          throw new Error("Nicht gespeichert");
         }
-        entry.pages = [...groups.values()][0];
-        entry.summary = entry.summary ? { ...entry.summary, chosen: false, edits: {} } : null;
-        entry.joined = false;
-        entry.titled = false;
+        Object.assign(entry, { summary: entry.summary ? { ...entry.summary, chosen: false, edits: {} } : null, joined: false, titled: false });
         saver.schedule(entry);
         await saver.flush();
-        await saver.tidy(entry, entry.pages);
-        for (const other of [entry, ...library.filter((e) => others.some((pages) => pages[0].scan === e))]) if (other.pages.every(reader.isRead)) { reader.compute(other); keep(other); }
+        if (isSaved(entry)) await saver.tidy(entry, entry.pages);
+        for (const other of [entry, ...fresh]) if (other.pages.every(reader.isRead)) { reader.compute(other); keep(other); }
         hide();
-        showToast(`${groups.size} einzelne Dokumente.`);
+        showToast(`${fresh.length + 1} einzelne Dokumente.`);
       } catch (error) {
         console.error(error);
-        showToast("Das Trennen hat nicht geklappt.");
+        showToast("Das Trennen hat nicht geklappt. Alles ist noch beisammen.");
+        render();
       }
-      reader.wake();
-    }
+      setTimeout(() => { pump(); reader.wake(); }, 0);
+    });
 
     /* ----- Ansicht ----- */
 
@@ -5059,15 +5223,18 @@ const Store = (() => {
       $("safe-detail").hidden = !open || !shown;
       if (!open) {
         for (const id of ["safe-rows", "safe-pages", "safe-facts"]) $(id).textContent = "";
-        if (!Safe.isPossible()) {
+        if (!Safe.isPossible() || Safe.state() !== "ready") {
           $("safe-gate").hidden = true;
           $("safe-list").hidden = false;
           for (const id of ["safe-scan", "safe-photos", "safe-kinds"]) $(id).hidden = true;
           $("safe-none").hidden = false;
-          $("safe-none-title").textContent = "Hier nicht möglich";
-          $("safe-none-text").textContent = "„Gesichertes“ braucht die Verschlüsselung des Browsers. Sie geht nur über die Webadresse der App.";
+          const isBroken = Safe.state() === "broken";
+          $("safe-none-title").textContent = !Safe.isPossible() ? "Hier nicht möglich" : isBroken ? "Gerade nicht erreichbar" : "Wird geöffnet …";
+          $("safe-none-text").textContent = !Safe.isPossible() ? "„Gesichertes“ braucht die Verschlüsselung des Browsers. Sie geht nur über die Webadresse der App."
+            : isBroken ? "Der Speicher antwortet nicht. Deine Dokumente sind nicht weg. Bitte die App ganz schließen und neu öffnen." : "";
           return;
         }
+        for (const id of ["safe-scan", "safe-photos"]) $(id).hidden = false;
         if (!gate) showGate(Safe.isSetUp() ? "code" : "create");
         return;
       }
@@ -5151,14 +5318,17 @@ const Store = (() => {
           }
         } catch (error) {
           console.warn(error);
-          showToast(error.message === "NO_PRF" ? "Dieses Gerät kann das im Browser noch nicht. Dafür braucht es iPadOS oder iOS 18." : "Nicht eingerichtet. Der Code gilt weiter.");
+          if (error.message === "AGAIN") showToast("Fast fertig.", "Noch einmal bestätigen", () => {
+            Safe.finishTouch().then(() => showToast(`„Gesichertes“ öffnet sich jetzt auch mit ${touchName}.`), () => showToast("Nicht eingerichtet. Der Code gilt weiter."));
+          });
+          else showToast(error.message === "NO_PRF" ? "Dieses Gerät kann das im Browser noch nicht. Dafür braucht es iPadOS oder iOS 18." : "Nicht eingerichtet. Der Code gilt weiter.");
         } finally { graceUntil = 0; }
       }
     });
 
     Safe.canUseTouch().then((possible) => { canTouch = possible; if (gate === "code" && view === "safe") showGate("code"); });
 
-    return { isOpen, isShown, isAwaited: () => awaited, after, lock, render, update, show, moveIn, entries };
+    return { isOpen, isShown, isAwaited: () => awaited, mark, keepFiles, hasWaiting: () => waitingFiles.length > 0, connect, lock, render, update, show, moveIn, entries };
   })();
 
   function renderSafeEntry() {
@@ -5224,6 +5394,8 @@ const Store = (() => {
         const entry = scan;
         try {
           const name = await guess(entry);
+          for (let i = 0; i < 20 && !$("toast").hidden; i++) await new Promise((resolve) => setTimeout(resolve, 500)); // andere Meldungen zuerst
+          if (!$("toast").hidden || entry.vault) return;
           entry.hinted = true;
           saver.schedule(entry);
           if (name && view === "scan" && entry === scan && !dialogOpen()) showToast(`Das sieht nach ${name} aus.`, "In Gesichertes", () => safe.moveIn([entry]));
