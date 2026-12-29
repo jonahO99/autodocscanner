@@ -109,3 +109,17 @@ Vorher ist 335accc, nachher dieser Stand. „Falsch auf Fertig“ zählt falsche
 | dev | 62 | 51 | 52 | 5 | 5 |
 
 Preis der neuen Vorsicht: Beim Papierstapel steht jetzt keine richtige Seite mehr auf „Fertig“ (vorher 12), bei Gegenständen auf dem Blatt sind es 145 statt 159. Auf den vier normalen Gruppen ändert sich nichts. Auf echten Buch- und Alltagsfotos bleibt das Ziel „höchstens zwei falsche je Gruppe“ verfehlt.
+
+# Gesichertes, 29.12.2026
+
+Alle Dokumente sind erfunden, gerendert und künstlich fotografiert. Echte Bons und Rechnungen vom iPad fehlen in dieser Messung. Jeder versiegelte Satz wurde einmal mit eingefrorenen Regeln gemessen und erst danach zum Lernen benutzt.
+
+| Versiegelter Satz | Dokumente | Art richtig | Angaben richtig | als sicher gezeigt, aber falsch |
+| --- | --- | --- | --- | --- |
+| 1: gemischt | 80 | 77 | 319 von 380 (84 %) | 10 von 256 |
+| 2: absichtlich ungewöhnlich | 60 | 49 | 206 von 294 (70 %) | 18 von 170 |
+| 3: zwei Drittel üblich, ein Drittel ungewöhnlich | 60 | 57 | 259 von 291 (89 %) | 10 von 226 |
+
+Die Sätze sind verschieden schwer und deshalb kein Verlauf. Auf Satz 3 kamen die Regeln vor der ersten Lernrunde auf 252, nach der ersten auf 255 und nach der zweiten auf 259 richtige Angaben. Die Lernrunden brachten also auf Neuem nur wenig, auf den gelernten Sätzen viel (Satz 2 von 70 auf 88 %). Nach der Messung kamen noch kleine Korrekturen für Restbeträge und Probezeiten dazu. Eine unabhängige Messung dieses letzten Standes gibt es nicht.
+
+Stark auf Satz 3: Datum 34 von 34, Fälligkeit 17 von 17, Summe auf Bons 16 von 16, IBAN 15 von 16. Schwach: Absender 12 von 18, Kündigungsfrist 9 von 14, Verlängerung 3 von 6.

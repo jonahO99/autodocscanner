@@ -12,6 +12,7 @@ Dokumentenscanner für iPad und iPhone, der vollständig auf dem Gerät läuft. 
 - Startseite mit allen Scans, Ordnern, Suche (auch im erkannten Text) und Filtern: zu prüfen, ohne PDF, diese Woche
 - Automatisches Speichern auf dem Gerät, mehrere Fotos in Serie aufnehmen, Originalgröße für Bons und Karten
 - Gedruckten Text in 57 Sprachen mit lateinischem Alphabet erkennen und als eigenes PDF speichern, mit Hinweis, wenn eine Seite kopf steht oder quer liegt
+- „Gesichertes“: Bons, Rechnungen und Verträge besonders gründlich scannen, das Wichtigste herausziehen und verschlüsselt hinter einem Code ablegen
 
 ## Auf dem iPad einrichten (ab iPadOS 16.4)
 
@@ -38,3 +39,9 @@ Zwei kleine, eigens trainierte Bildmodelle arbeiten zusammen, beide sind in `ind
 ## Glattziehen
 
 Die App misst an Textzeilen und Papierkanten, wie stark eine Seite gewölbt ist, und rechnet die Wölbung heraus. Flache Seiten und Seiten ohne eindeutige Hinweise bleiben unverändert. Das Verfahren kommt ohne Lernmodell aus.
+
+## Gesichertes
+
+`core.js` sucht in diesem Bereich mit einem zweiten Blick nach kleinen Blättern und gleicht Licht nur zurückhaltend aus. `auswertung.js` liest jedes Dokument zweimal, erkennt die Art (Bon, Rechnung, Vertrag, anderes) und zieht nach festen Regeln die wichtigen Angaben heraus. Was beide Lesungen gleich sehen, gilt als sicher, alles andere wird farbig markiert. Es rechnet kein Sprachmodell mit und nichts verlässt das Gerät. Fehler sind möglich, das Original zählt.
+
+`tresor.js` verschlüsselt Fotos, Seiten und Angaben mit AES-GCM. Der Schlüssel ist mit dem Code (PBKDF2, 600.000 Runden), einem Ersatzschlüssel und auf Wunsch mit Touch ID oder Face ID (WebAuthn PRF, ab iPadOS 18) geschützt. Ein Code aus vier Ziffern hält neugierige Blicke ab, aber niemanden, der den Speicher des Geräts kopiert und alle Codes durchprobiert. Ohne Code und Ersatzschlüssel sind die Dokumente verloren. Screenshots kann eine Webseite nicht verhindern.

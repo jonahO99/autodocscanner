@@ -1,0 +1,21 @@
+// Sperre: Wartezeit, Ersatzschlüssel, Autosperre, Neustart, Klartextsuche
+const G=require('./gemeinsam');(async()=>{const t=await G.start();const {p,check,url}=t;await p.goto(url);await p.waitForTimeout(1200);
+const rec=await t.setup('2468');await p.setInputFiles('#photos-input',G.DEV('d002'));await t.facts();const title=await p.textContent('#safe-title');check('Kurzfassung',true,title);
+await p.waitForTimeout(2500);
+const dump=await p.evaluate(async()=>{const out=[];for(const {name} of await indexedDB.databases()){const db=await new Promise(r=>{const q=indexedDB.open(name);q.onsuccess=()=>r(q.result)});for(const s of db.objectStoreNames){const all=await new Promise(r=>{const q=db.transaction(s).objectStore(s).getAll();q.onsuccess=()=>r(q.result)});for(const x of all){const seen=[];const walk=async(v,k)=>{if(v instanceof Blob)seen.push(k+':BLOB'+v.size+':'+String.fromCharCode(...new Uint8Array(await v.slice(0,3).arrayBuffer())));else if(v instanceof ArrayBuffer||ArrayBuffer.isView(v)){const u=new Uint8Array(v.buffer||v);seen.push(k+':bin'+u.length+(u[0]===255&&u[1]===216?'JPEG!':''));}else if(v instanceof CryptoKey)seen.push(k+':KEY');else if(v&&typeof v==='object')for(const kk in v)await walk(v[kk],k+'.'+kk);else seen.push(k+'='+v)};await walk(x,'');out.push(name+'/'+s+' '+seen.join(' '))}}db.close()}return out});
+for(const d of dump)console.log('   ',d.slice(0,260));
+const all=dump.join('\n');check('kein Klartext',!all.includes('JPEG!')&&!title.split(/[ ,]+/).filter(x=>x.length>4).some(w=>all.includes(w)));
+await p.reload();await p.waitForTimeout(1200);check('Zähler nach Neustart verborgen',await p.textContent('#safe-count')==='');
+check('normale Ablage leer',await p.locator('#archive-grid li').count()===0);
+await p.click('#safe-entry');check('gesperrt',await p.isVisible('#safe-gate')&&!(await p.isVisible('#safe-list')));
+for(let i=0;i<5;i++){await t.open('1111');await p.waitForTimeout(900)}
+console.log('    ',await p.textContent('#gate-remark'));check('Wartezeit',await p.isDisabled('#gate-code'));
+await p.reload();await p.waitForTimeout(1000);await p.click('#safe-entry');await p.waitForTimeout(300);check('Wartezeit bleibt nach Neustart',await p.isDisabled('#gate-code'),await p.textContent('#gate-remark'));
+await p.click('#gate-second');await p.waitForTimeout(100);await t.shot('t1_rescue');await p.fill('#gate-code',rec.toLowerCase().replace(/-/g,' '));await p.click('#gate-go');await p.waitForTimeout(1500);console.log('    ',await p.textContent('#gate-title'),await p.textContent('#gate-remark'));
+if(await p.textContent('#gate-title')==='Neuer Code'){check('Ersatzschlüssel',true);await p.click('#gate-kind [data-value=letters]');await p.click('#gate-length [data-value="5"]');await p.fill('#gate-code','abC12');await p.click('#gate-go');await p.fill('#gate-code','abC12');await p.click('#gate-go');await p.waitForSelector('#safe-list:not([hidden])');check('ein Dokument noch da',await p.locator('#safe-rows li').count()===1);}else check('Ersatzschlüssel',false);
+await p.click('#safe-lock');await p.waitForTimeout(900);await t.open('abC12');await p.waitForSelector('#safe-list:not([hidden])');check('neuer Code',true);
+await p.locator('.filters button').first().click();await p.waitForTimeout(800);await p.click('#safe-entry');await p.waitForTimeout(500);check('Verlassen sperrt',await p.isVisible('#safe-gate'));
+await t.open('abC12');await p.waitForSelector('#safe-list:not([hidden])');await p.locator('#safe-rows button').first().click();await p.waitForTimeout(1200);
+await p.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});document.dispatchEvent(new Event('visibilitychange'))});await p.waitForTimeout(50);await t.shot('t1_verdeckt');check('sofort verdeckt',await p.evaluate(()=>document.documentElement.classList.contains('covered')));
+await p.waitForTimeout(1500);await p.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});document.dispatchEvent(new Event('visibilitychange'))});await p.waitForTimeout(300);check('Hintergrund sperrt',await p.isVisible('#safe-gate')&&!(await p.evaluate(()=>document.documentElement.classList.contains('covered'))));
+await t.end()})().catch(e=>{console.error(e);process.exit(1)});

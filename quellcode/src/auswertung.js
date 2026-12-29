@@ -271,7 +271,13 @@ const Insight = (() => {
     let steps = 0;
     for (let i = index + 1; i < rows.length && rows[i].page === row.page && steps < 3; i++) {
       if (rows[i].y - row.y > row.h * 7) break;
-      const cell = cellsOf(rows[i]).find((c) => c.x0 < x1 + row.h && c.x1 > x0 - row.h * 0.5 && Math.abs(c.x0 - x0) < Math.max(row.h * 5, (x1 - x0) * 1.2));
+      const next = cellsOf(rows[i]);
+      let cell = next.find((c) => c.x0 < x1 + row.h && c.x1 > x0 - row.h * 0.5 && Math.abs(c.x0 - x0) < Math.max(row.h * 5, (x1 - x0) * 1.2));
+      // Rechtsbündige Zahlen stehen neben ihrer Überschrift. Haben beide Zeilen gleich viele Spalten, zählt die Reihenfolge.
+      if (!cell && !steps && next.length > 2) {
+        const heads = cellsOf(row);
+        if (heads.length === next.length) cell = next[heads.findIndex((c) => c.x0 <= x0 && c.x1 >= x0)];
+      }
       if (!cell) continue;
       // Die nächste Beschriftung beendet den Bereich dieser hier: Fehlt der Wert, gilt nicht der des Nachbarn.
       if (NEXT_LABEL.test(cell.fold)) break;
@@ -336,40 +342,43 @@ const Insight = (() => {
 
   // [Muster, Punkte für Bon, Rechnung, Vertrag, anderes]. Jedes Muster zählt einmal.
   const CLUES = [
-    [/\b(?:ruckgeld|wechselgeld|zuruck|zurueck|gegeben|geg\.|change due|cash tendered)\b/, 3, -1, -1, 0],
+    [/\b(?:ruckgeld|wechselgeld|(?:zuruck|zurueck)(?=[^\n]{0,14}\d)|gegeben|geg\.|change due|cash tendered)\b/, 3, -1, -1, 0],
     [/\b(?:kasse|kassierer(?:in)?|kassenbon|kassenbeleg|bediener|es bediente|bon-?nr|bon\b|filiale|markt:|cashier|till)\b/, 2.5, -1, -1, 0],
     [/\b(?:terminal|ta-?nr|trace|girocard|kartenzahlung|contactless|kontaktlos|autorisierung|genehmigung|vu-?nr|kundenbeleg|ec-?cash|ec-?karte)\b/, 2.5, 0, -1, 0],
     [/\btse\b|\bsignatur\b|\bsig\.?z/, 2, 0, -1, 0],
     [/\b(?:quittung|tisch|kellner|saule|zapfsaule|zapfp|parkdauer|einfahrt|parkschein|ticket|receipt|table)\b/, 1.8, 0, -0.5, 0],
     [/\b(?:danke|vielen dank)[^.\n]{0,30}\b(?:einkauf|besuch|tag)\b|\bumtausch\b|bis bald|gute fahrt/, 1.5, 0, -0.5, 0],
     [/\b(?:bar|summe eur|total eur|zu zahlen eur|visa|mastercard|maestro|vpay|v pay|apple pay|google pay)\b/, 1.2, 0.2, -0.5, 0],
-    [/rechnungs?[\s.-]*(?:nr|nummer|no\b)|invoice\s*(?:no|number|#)|(?:rechnung|liquidation|gutschrift)\s+(?:nr|no|r-?\d)/, 0.2, 3, -1, -0.5],
+    [/rechnungs?[\s.-]*(?:nr|nummer|no\b)|invoice\s*(?:no|number|#)|(?:rechnung|liquidation|gutschrift)\s+(?:nr|no|r-?\d|[a-z]{0,3}[ .-]?\d{2,})/, 0.2, 3, -1, -0.5],
     [/rechnungsdatum|invoice date|rechnungsbetrag|rechnungsempfanger|rechnungsadresse|leistungszeitraum|leistungsdatum/, -1, 2, -0.5, 0],
     [/zahlungsziel|zahlbar|uberweisen|uberweisung|zahlungsbedingung|payment terms|falligkeit|fallig am|bitte begleichen|verwendungszweck|skonto|amount due|bereits bezahlt|dankend erhalten|abgebucht|buchen wir/, -0.5, 1.8, 0, 0],
     [/\biban\b|\bbic\b|bankverbindung|bank details/, -1, 1, 0, 0],
     [/\b(?:pos\.?|menge|einzelpreis|artikel|ep|art\.-?nr)\b[^\n]*\b(?:gesamt|betrag|summe|einzelpreis|preis|amount)\b/, 0, 1.2, -1, 0],
-    [/vertragspartei|nachfolgend|im folgenden|hereinafter|wird folgendes vereinbart|schliesen|geschlossen zwischen|the parties/, -1, -1, 2.5, 0],
+    [/vertragspartei|nachfolgend|im folgenden|hereinafter|wird folgendes vereinbart|schliesen[^.]{0,60}(?:vertrag|vereinbarung|folgende)|geschlossen zwischen|the parties/, -1, -1, 2.5, 0],
     [/kundigungsfrist|frist von|ordentliche kundigung|gekundigt werden|kundbar|termination|notice period/, -1, -0.5, 2, 0.3],
     [/mindestlaufzeit|erstlaufzeit|vertragslaufzeit|vertragsdauer|vertragsbeginn|mietbeginn|mietzeit|mietverhaltnis|arbeitsverhaltnis|versicherungsbeginn|probezeit|unbestimmte zeit|unbefristet|verlangert sich|initial term/, -1, -0.8, 2.2, 0],
     [/schriftform|nebenabreden|bestimmung[^.\n]{0,40}unwirksam|ausfertigung|gerichtsstand|governing law|salvatorisch/, -1, -0.5, 1.8, 0],
     [/\b(?:vermieter(?:in)?|arbeitnehmer(?:in)?|arbeitgeber(?:in)?|auftragnehmer(?:in)?|leasinggeber|leasingnehmer(?:in)?|darlehensgeber(?:in)?|darlehensnehmer(?:in)?|verkaufer(?:in)?|kaufer(?:in)?|versicherungsnehmer(?:in)?|ausbildende[rn]?|auszubildende[rn]?|verpachter|pachter|landlord|tenant|employer|employee|lizenzgeber|lizenznehmer)\b/, -1, -0.8, 1.8, 0],
     [/(?<!nach |gemas |laut |lt\. |unser |unserem |ihr )\b(?:angebot|kostenvoranschlag|quotation|quote)\s*(?:nr|vom|:|\d)|angebotssumme|freibleibend|unverbindlich|bieten wir ihnen|an dieses angebot|gultig bis[^\n]{0,20}\d{4}/, -1, -4.5, -1, 4],
-    [/lieferschein-?(?:nr|nummer)|\bgeliefert\b|ware[^.\n]{0,40}erhalten/, -1, -1, -0.5, 1.5],
-    [/hiermit (?:kundige|kiindige|widerrufe)|kundige ich|k(?:u|ii)ndigung meines|bestatigen sie mir|kundigung zum (?:\d|nachst)/, -2, -2, -3, 4],
+    [/lieferschein-?(?:nr|nummer)|\bgeliefert(?!e|\sam|:)\b|ware[^.\n]{0,40}erhalten/, -1, -1, -0.5, 1.5],
+    [/hiermit (?:kundige|kiindige|widerrufe)|kundige ich|k(?:u|ii)ndigung meines|bestatigen sie mir|(?<!(?:fruheste|nachste|fruhestmogliche|eine|ihre|deine)\s+)kundigung zum (?:\d|nachst)/, -2, -2, -3, 4],
     [/kontoauszug|alter saldo|neuer saldo|kontostand|buchungstext|opening balance/, -3, -4, -2, 5],
-    [/\bmahnung\b|zahlungserinnerung|payment reminder/, -2, -1.5, -1, 3],
+    [/\bmahnung\b|zahlungserinnerung|payment reminder|erinnerung\b[^.]{0,200}rechnung|noch nicht (?:beglichen|bezahlt|eingegangen)|zahlungsfrist endete|mahngebuhr/, -2, -3.5, -1, 3],
+    [/to whom it may concern|yours faithfully|recommend (?:him|her|them)|zeugnis uber|bestatigen wir (?:hiermit|gern)/, -1.5, -1, -2, 2],
+    [/\babo\b|abonnement|mitgliedschaft|widerrufsrecht|vertrag widerrufen|vertragsnummer/, -1, -0.5, 1.2, 0],
     [/aktenzeichen|bescheid\b|im auftrag\b|rechtsbehelf|sachbearbeiter|vorladung/, -1.5, -1.5, -1, 2.5],
-    [/\bliebe[rs]?\s|herzliche grus|einladung|zutaten|zubereitung|kapitel|abbildung|aufgabe \d|abfahrt|ankunft|gleis|haltestelle/, -1.5, -1, -1.5, 2.5],
+    [/\bliebe[rs]?\s|herzliche grus|einladung|zutaten|kapitel|abbildung|aufgabe \d|abfahrt|ankunft|gleis|haltestelle/, -1.5, -1, -1.5, 2.5],
     [/auftragsbestatigung|bestellbestatigung|terminbestatigung|reservierung/, -1, -2, -0.5, 2.5],
     [/steuerklasse|sozialversicherung|lohnsteuer|personalnummer|auszahlungsbetrag|gesamtbrutto/, -2, -3, -0.5, 3],
-    [/lebenslauf|zeugnis|protokoll|tagesordnung|gebrauchsanweisung|bedienungsanleitung|beipackzettel|speisekarte|stundenplan/, -2, -2, -2, 3]
+    [/lebenslauf|protokoll|tagesordnung|gebrauchsanweisung|bedienungsanleitung|beipackzettel|speisekarte|stundenplan/, -2, -2, -2, 3]
   ];
 
   const TITLES = [
+    [/\b(?:\S*quittung|ladebeleg|kassenbeleg|kassenbon|kundenbeleg|einlieferungsbeleg)\b/, "bon", 6],
     // Überschriften entscheiden viel, aber nur groß geschrieben und oben auf der ersten Seite.
     [/(?:lohn|gehalts|entgelt|verdienst|bezuge)-?\s?(?:und \S+ ?)?abrechnung/, "anderes", 6],
-    [/\b(?:rechnung|invoice|liquidation|jahresabrechnung|schlussrechnung|abschlagsrechnung|abrechnung|honorarnote|faktura)\b|[a-z]rechnung\b/, "rechnung", 3],
-    [/vertrag\b|vertrages\b|versicherungsschein|versicherungspolice|\bdarlehen\b|vereinbarung|\b(?:agreement|contract|lease)\b/, "vertrag", 4.5],
+    [/\b(?:rechnung|invoice|liquidation|jahresabrechnung|schlussrechnung|abschlagsrechnung|abrechnung|honorarnote|kostennote|kostenberechnung|faktura)\b|[a-z]-?rechnung\b/, "rechnung", 3],
+    [/vertrag\b|vertrages\b|vertragszusammenfassung|\babo\b|abonnement|versicherungsschein|versicherungspolice|\bdarlehen\b|vereinbarung|\b(?:agreement|contract|lease)\b/, "vertrag", 4.5],
     [/(?:mobilfunk|dsl|internet|strom|gas|liefer|mitglieds?|aufnahme|beitritts|versicherungs)-?(?:auftrag|antrag)\b|beitrittserklarung/, "vertrag", 3],
     [/\b(?:angebot|kostenvoranschlag|lieferschein|kontoauszug|kundigung|kiindigung|mahnung|zahlungserinnerung|auftragsbestatigung|bestellbestatigung|bescheid|einladung|protokoll|zeugnis|quotation|packliste|gutschein|entwurf)\b/, "anderes", 4]
   ];
@@ -418,7 +427,20 @@ const Insight = (() => {
         }
       }
     }
+    // Kleine Überschrift: "Rechnung" am Anfang einer Zeile, auch wenn sie nicht größer gedruckt ist
+    if (!title) for (const row of first) if (row.y < page.height * 0.45) for (const cell of cellsOf(row)) {
+      if (cell.text.length < 90 && /^\W*(?:[a-z]+-?)?(?:rechnung|invoice|honorarnote|liquidation)\b(?!\s*(?:s?nummer|s?datum|s?adresse))/.test(cell.fold)) title = title || { kind: "rechnung", points: 2.2, height: 1, cell };
+      if (cell.text.length < 60 && /^\W*(?!(?:der|dieser|ihr|unser|mein)\b)[a-z-]*vertrag(?: (?:uber|fur|zur?)\b.*)?\W*$/.test(cell.fold)) title = title || { kind: "vertrag", points: 3, height: 1, cell };
+    }
     if (title) score[title.kind] += title.points;
+    // Mehrere Posten, eine Endsumme und eine Bankverbindung mit Zahlungsbitte: so sieht eine Rechnung aus, egal wie sie heißt.
+    const other = /lohnsteuer|sozialversicherung|auszahlungsbetrag|kontoauszug|neuer saldo|angebotssumme|kostenvoranschlag|mahnung|erinnerung|lieferschein-?nr/.test(text) || /^\W*angebot\b/m.test(text);
+    const posts = other ? 0 : rows.filter((row) => amountsIn(row.text).some((a) => a.exact && a.to > row.text.length - 6)).length;
+    if (posts >= 3 && narrow < 0.5 && !(title && title.kind !== "rechnung")) {
+      const asks = /uberweis|begleich|ausgleich|zu (?:zahlen|entrichten)|erbitten|zahlbar|fallig|balance due|amount due|bitte[^.]{0,60}zahlen/.test(text);
+      if (asks && ibansIn(flow.text.replace(/\n/g, " ")).length) { score.rechnung += 2.5; score.anderes -= 1; }
+      else if (/\b(?:mwst|ust|umsatzsteuer|mehrwertsteuer|vat)\b/.test(text)) { score.rechnung += 1.2; score.anderes -= 0.5; }
+    }
     if (title && title.kind === "anderes") { score.rechnung -= 2; score.vertrag -= 2; score.bon -= 1; }
 
     const order = KINDS.slice().sort((a, b) => score[b] - score[a]);
@@ -429,15 +451,20 @@ const Insight = (() => {
 
   const STREET = /(?:str(?:\.|ase|abe|alie|alle|aße)|weg|platz|allee|gasse|ring|damm|ufer|street|road|avenue|markt|hof|berg|steig|chaussee|promenade)\.?\s?\d|\b(?:am|an der|im|zum|zur|auf dem|unter den)\s[a-z]+\s\d/;
   const POSTCODE = /(?<!\d)\d{5}\s+[a-z]{2}/;
-  const COMPANY = /\b(?:gmbh|mbh|ag|kg|kgaa|ohg|gbr|ug|eg|e\.\s?k\.?|e\.\s?v\.?|partg|ltd|limited|inc|llc|se|co\.|stadtwerke|sparkasse|dr\.|praxis|kanzlei|verein)(?![a-z])/;
-  const NOT_NAME = /^(?:(?:ihre?|seit|schon|tel|telefon|fon|fax|bon|inh|ust|uid|mo|mein|fach)\b|herzlich|willkommen|guten|filiale|station|www|datum|uhrzeit|beleg|quittung|kassenbon|rechnung|kunde|st\.|steuer|seite|offnungszeit|meisterbetrieb|aus der|receipt|invoice|tisch|table|betreiber|kopie|original|duplikat|vielen|danke)|@|\bwww\b|https?:|\.(?:de|com|example)\b/;
+  const COMPANY = /\b(?:g?gmbh|mbh|ag|kg|kgaa|ohg|gbr|ug|eg|e\.\s?k\.?|e\.\s?v\.?|partg|ltd|limited|inc|llc|se|co\.|stadtwerke|sparkasse|dr\.|praxis|kanzlei|verein)(?![a-z])/;
+  const NOT_NAME = /^(?:(?:ihre?|seit|schon|tel|telefon|fon|fax|bon|inh|ust|uid|mo|mein|fach|inhaber(?:in)?)\b|parkschein|parkticket|fahrschein|fahrkarte|eintrittskarte|(?:taxi-?)?quittung|bewirtungsbeleg|herzlich|willkommen|guten|filiale|station|www|datum|uhrzeit|beleg|quittung|kassenbon|rechnung|kunde|st\.|steuer|seite|offnungszeit|meisterbetrieb|aus der|receipt|invoice|tisch|table|betreiber|kopie|original|duplikat|vielen|danke)|@|\bwww\b|https?:|\.(?:de|com|example)\b/;
 
   /** Ist der Text selbst nur Straße und Hausnummer? */
   const isStreet = (text) => /^\W*(?:\S+\s)?\S*(?:str(?:\.|a(?:s|ss)e)|weg|platz|allee|gasse|ring|damm|ufer|markt|chaussee)\.?\s?\d|^\W*(?:am|an der|an den|im|in der|zum|zur|auf der|auf dem|unter den|postfach)\s(?:[a-z]+\s){0,2}\d/.test(fold(text));
 
   /** Name ohne Anschrift und ohne Zeichenreste. */
+  const LEGAL = "GmbH(?: & Co\\.? ?KG(?:aA)?)?|gGmbH|mbH|AG(?: & Co\\.? ?KG(?:aA)?)?|KGaA|KG|OHG|GbR|SE|eG|UG(?: \\(haftungsbeschränkt\\))?|e\\. ?K\\.|e\\. ?V\\.|a\\. ?G\\.|PartG(?:mbB)?|Ltd\\.?|Inc\\.?";
+  const AFTER_LEGAL = new RegExp(`^(.{3,}?\\s(?:${LEGAL}))(?=\\s+[\\p{L}\\d(])(?!\\s+&).*$`, "u");
+  /** Was hinter der Rechtsform steht, gehört nicht mehr zum Namen: "Autohaus Degen GmbH Augsburger Str. 4". */
+  const untilLegal = (text) => text.replace(AFTER_LEGAL, "$1").replace(/\s(?:Ord\.?|Konz\.?|Lizenz|Kd)?\.?-?Nr\.?\s?\d.*$/, "");
+
   function cleanName(text) {
-    return text.replace(/\t.*/, "").replace(/\s*[,|·•:;].*$/, "").replace(/\s+(?:in\s)?\d{5}\b.*$/, "")
+    return untilLegal(text).replace(/\t.*/, "").replace(/\s*[,|·•:;].*$/, "").replace(/\s+(?:in\s)?\d{5}\b.*$/, "")
       .replace(/^[^\p{L}\d]+|[^\p{L}\d.)&]+$/gu, "").replace(/\s{2,}/g, " ").trim();
   }
 
@@ -447,6 +474,7 @@ const Insight = (() => {
 
   function findShop(rows, pages) {
     const top = [];
+    const TABLE = /^\W*(?:anz|anzahl|menge|artikel|auftrag|lieferung|abholung|bestellung|\S*beleg|\S*bon|guten \S+|hallo|moin|servus|(?:fam|familie|herrn?|frau)\b.*|(?:von|ort)\b.*|klingel.*|euro?|herzlich.*|wunschzeit|einkauf|vorgang)\b\W*(?:nr\S*\s?)?\d*\W*$/;
     for (const row of rows) {
       if (row.page || top.length >= 7) break;
       const cell = cellsOf(row)[0];
@@ -454,11 +482,21 @@ const Insight = (() => {
       const words = cell.words.filter((w) => /[\p{L}&]/u.test(w.text) && (w.sure > 30 || w.text === "&"));
       const isStop = POSTCODE.test(row.fold) || STREET.test(row.fold) || datesIn(row.fold).length > 0 || amountsIn(row.text).length > 0 || /\btel|\d{4,}/.test(row.fold);
       if (isStop) { if (top.length) break; continue; }
-      if (!words.length || letters(cell.text).length < 3 || NOT_NAME.test(cell.fold.replace(/^[^a-z]+/, "")) || /\d{3}|:/.test(cell.text)) { if (top.length && /:/.test(cell.text)) break; continue; }
-      if (/^[A-Z]\.\s\p{L}+$/u.test(cell.text.trim())) continue;
+      if (!words.length || letters(cell.text).length < 3 || NOT_NAME.test(cell.fold.replace(/^[^a-z]+/, "")) || /\d{3}|:/.test(cell.text.replace(/\s\S*Nr\.?\s?\d+$/, ""))) { if (top.length && /:/.test(cell.text)) break; continue; }
+      if (/^[A-Z]\.\s\p{L}+$/u.test(cell.text.trim()) || TABLE.test(cell.fold)) continue;
       top.push({ cell, words, h: middleOf(words.map((w) => w.h)), text: cleanName(words.map((w) => w.text).join(" ")) });
     }
+    // Manche Bons nennen den Laden erst unten: der Name über der eigenen Anschrift.
+    const isShop = top.some((t) => COMPANY.test(fold(t.text))) || (top.length && rows.slice(rows.indexOf(top[0].cell.row), rows.indexOf(top[0].cell.row) + 6).some((r) => POSTCODE.test(r.fold)));
+    if (!isShop) for (let i = rows.length - 1; i > 0; i--) {
+      if (rows[i].page || rows[i].y < pages[0].height * 0.4 || !/\b\d{5}\s+[a-z]{3}/.test(rows[i].fold)) continue;
+      const above = [rows[i], rows[i - 1], rows[i - 2]].filter(Boolean).map((r) => ({ r, name: cleanName(r.text.replace(/^\s*(?:Stempel|Firma|Verkäufer)\s*:\s*/, "").split("\t")[0]) })).filter(({ r, name }) => letters(name).length >= 5 && !isStreet(name) && !/\d{3}|:/.test(name) && !/^\d{5}/.test(r.text) && !amountsIn(r.text).length && !NOT_NAME.test(fold(name)) && !TABLE.test(fold(name)) && !/^\W*(?:mwst|ust|steuer|empfanger|fam|ort\b)/.test(r.fold));
+      const pick = above.find(({ name }) => COMPANY.test(fold(name))) || above.slice(-1)[0];
+      if (pick) return { value: titleCase(pick.name), words: pick.r.words.slice(0, pick.name.split(" ").length), step: 0 };
+    }
     if (!top.length) return null;
+    // "KAM ERA" als Logo, daneben gedruckt "Lichtspielhaus Kamera"
+    for (const t of [...top]) for (const cell of cellsOf(t.cell.row).slice(1)) if (letters(t.text).length >= 5 && letters(cell.text).length > letters(t.text).length && letters(cell.text).includes(letters(t.text))) return { value: cleanName(cell.text), words: cell.words, step: 0 };
     const tall = top.reduce((a, b) => (b.h > a.h * 1.08 ? b : a));
     const same = top.find((t) => t !== tall && letters(t.text).includes(letters(tall.text)) && letters(tall.text).length >= 4) ||
       top.find((t) => t !== tall && COMPANY.test(fold(t.text)) && !COMPANY.test(fold(tall.text)) && letters(t.text).slice(-6) === letters(tall.text).slice(-6));
@@ -472,26 +510,31 @@ const Insight = (() => {
     return { value: parts.map((p) => titleCase(p.text)).join(" "), words: parts.flatMap((p) => p.words.map((w) => ({ ...w, page: 0 }))), step: 0 };
   }
 
+  const ORGANISATION = /verband\b|\bverein\b|akademie|gemeinde|\bstadt\b|\bamt\b|institut|schule\b|universitat|\bhotel\b|klinik|krankenhaus|apotheke|werkstatt|werke\b|genossenschaft|\bstudio\b|\batelier\b/;
+  const ISSUER = /^\W*(?:by|anbieter|verkaufer|aussteller|rechnungssteller|rechnungsaussteller|absender|auftragnehmer|leistungserbringer|lieferant|from|seller|supplier|billed by)(?:in)?\b/;
+
   function findSender(rows, pages) {
     const names = [];
     const add = (cell, text, points, h) => {
-      // Fußzeile "Firma GmbH · Straße 8", in der die Trennpunkte nicht gelesen wurden
-      const value = cleanName(text).replace(/^(.{3,}?\s(?:GmbH(?: & Co\.? ?KG)?|AG|KG|OHG|GbR|SE|e\. ?V\.))\s+\p{Lu}[^\d]*\s\d+\s?[a-z]?$/u, "$1");
-      if (isStreet(value) || !/[a-z]{4}/.test(fold(value)) || (fold(value).match(/[^a-z\s.&-]/g) || []).length > 3) return;
-      if (/^inh\b|^[a-z]+\.$/.test(fold(value)) || (/rechnung/.test(fold(value)) && !COMPANY.test(fold(value)))) return;
+      const value = cleanName(text);
+      if (isStreet(value) || /^\S+(?: \S+)? \d{1,3} ?[a-z]?$/.test(value) || /^(?:staatlich|gepruft)/.test(fold(value)) || !/[a-z]{4}/.test(fold(value)) || (fold(value).replace(/\b(?:1[789]|20)\d\d\b/, "").match(/[^a-z\s.&-]/g) || []).length > 3) return;
+      if (/^inh(?:aber(?:in)?)?\b|^[a-z]+\.$/.test(fold(value)) || (/rechnung/.test(fold(value)) && !COMPANY.test(fold(value)))) return;
       const key = letters(value);
-      if (key.length < 4 || middleOf(cell.words.map((w) => w.sure)) < 45 || /\d{3}/.test(value) || value.split(" ").length > 9) return;
+      if (key.length < 4 || middleOf(cell.words.map((w) => w.sure)) < 45 || /\d{3}/.test(value.replace(/\b(?:1[789]|20)\d\d\b/, "")) || value.split(" ").length > 9) return;
+      if (/^(?:\S+[- ])?(?:nr|nummer|no)\.?$|^(?:termin|geschaftsstelle|betreiber|verwaltung|buchhaltung|zentrale|kundenservice|ansprechpartner(?:in)?|anbieter|absender|leistung|menge|dauer|zeitraum|meister\s.*|fotografie|bezeichnung|artikel|position|firma|kontakt|service|achse|summe|\S*note|\S*beleg|mieter|\S+standort)\b\.?$/.test(fold(value)) || isRole(fold(value)) || ROLE_LEAD.test(cell.text ? fold(cell.text) : "")) return;
       if (/^(?:rechnung|invoice|lieferschein|seite|angebot|sehr geehrte|datum|kunde|liefer(?:ant|adr|dat|sch|ung)|iban|ust\b|steuer(?:nr|nummer|-)|tel(?:efon)?\b|bank(?:verb|leitz)|geschaftsf|amtsgericht|frau|herrn?\b|familie|bestell|auftrag)/.test(fold(value)) || /(?:bank|sparkasse|kasse)(?![a-z])/.test(fold(value)) && points < 3.9) return;
       names.push({ value, key, points, h, words: cell.words.map((w) => ({ ...w, page: cell.row.page })) });
     };
     const usual = middleOf(rows.map((row) => row.h));
-    const seen = new Set();
+    const addresses = []; // erste Zeile jeder Anschrift im oberen Teil
+    const blocks = []; // Firmen mit Anschrift darunter: meist der Empfänger, manchmal der Absender
     rows.forEach((row, index) => {
       const share = row.y / pages[row.page].height;
       for (const cell of cellsOf(row)) {
         const big = middleOf(cell.words.map((w) => w.h)) / usual;
         // Empfänger: Darunter stehen Straße und Ort, daneben nicht.
-        const below = rows.slice(index + 1, index + 5).filter((r) => r.page === row.page).map((r) => cellsOf(r).find((c) => Math.abs(c.x0 - cell.x0) < row.h * 1.5)).filter(Boolean);
+        const reach = Math.min(row.h, usual * 1.3) * 1.5;
+        const below = rows.slice(index + 1, index + 6).filter((r) => r.page === row.page).map((r) => cellsOf(r).find((c) => Math.abs(c.x0 - cell.x0) < reach)).filter(Boolean);
         const isBlock = below.slice(0, 4).some((c) => /^\s*\d{5}\s+[a-z]/.test(c.fold)) && !/\d{5}/.test(cell.text);
         const company = COMPANY.test(cell.fold) ? 1.5 : 0;
         if (/^(?:kontoinhaber(?:in)?|zahlungsempfanger(?:in)?|empfanger(?:in)?|account holder|account name|payee)\b[:\s]*/.test(cell.fold)) {
@@ -504,17 +547,53 @@ const Insight = (() => {
         if (/\d{5}\s+[a-z]/.test(cell.fold) && letters(cell.text).length > 22 && share < 0.4) {
           const head = cell.text.split(/[,·•|]|\s[-–]\s/)[0];
           const street = head.search(/\s\S*(?:str(?:\.|a(?:ß|ss)e)|weg|platz|allee|gasse|ring|damm|ufer)\s?\.?\s\d|\s(?:Am|An der|Im|Zum|Zur|Postfach)\s/i);
-          add(cell, street > 3 ? head.slice(0, street) : head, 3 + company, big);
+          // "Freisinger Landstr. 74": Das Wort vor der Straße ist hier ihr eigener Name.
+          const own = street > 3 ? head.slice(0, street) : head;
+          if (street <= 3 || own.trim().includes(" ") || !/er$/.test(own.trim())) add(cell, own, 3 + company, big);
         }
         if (share < 0.3 && !isBlock && !/\d{5}/.test(cell.text)) {
           const main = big > 1.25 ? 2 + Math.min(2, big - 1.2) : index < 3 ? 0.8 : 0;
-          if (main && !/:$/.test(cell.text) && !NOT_NAME.test(cell.fold)) add(cell, cell.text, main + company, big);
+          const kind = ORGANISATION.test(cell.fold) && !company ? 1.2 : 0;
+          if (main && !/:$/.test(cell.text) && !NOT_NAME.test(cell.fold)) add(cell, cell.text, main + company + kind, big);
         }
         if (share > 0.82 && !isBlock) add(cell, cell.text, (COMPANY.test(cell.fold) ? 2.2 : 0.5), big);
         if (isBlock && share > 0.4) add(cell, cell.text, 1.5 + company, big); // eigene Anschrift weiter unten oder in der Randspalte
-        else if (isBlock && COMPANY.test(cell.fold) && !seen.has("block")) seen.add("block");
+        else if (isBlock) {
+          const last = addresses.find((a) => a.page === row.page && Math.abs(a.cell.x0 - cell.x0) < reach && row.y - a.end < row.h * 3.2);
+          if (last) { last.end = row.y; last.lines.push(cell); } else addresses.push({ cell, big, page: row.page, end: row.y, lines: [cell], y: row.y });
+          const label = rows.slice(Math.max(0, index - 2), index).reverse().filter((r) => r.page === row.page).map((r) => cellsOf(r).find((c) => Math.abs(c.x0 - cell.x0) < row.h * 1.5)).find(Boolean);
+          if (label && ISSUER.test(label.fold)) add(cell, cell.text, 4 + company, big);
+          else if (company) blocks.push({ cell, big });
+        }
       }
     });
+    // Kommt ein Wort aus dem Firmennamen auch im Logo oder in der Fußzeile vor, ist es der Absender.
+    for (const { cell, big } of blocks) {
+      const parts = fold(cleanName(cell.text)).match(/[a-z]{5,}/g) || [];
+      const others = names.filter((name) => name.words[0] && !cell.words.includes(cell.words.find((w) => w.x === name.words[0].x && w.y === name.words[0].y)));
+      if (parts.some((part) => others.some((name) => fold(name.value).includes(part)))) add(cell, cell.text, 4.4, big);
+    }
+    // Zwei Anschriften: Eine gehört dem Empfänger ("Herrn", "Familie", links oben), die andere dem Absender.
+    const SALUTE = /^\W*(?:herrn?|frau|familie|fam|eheleute|ehepaar|firma|an|to|bill to|z\. ?hd|erbengemeinschaft|mr|ms|mrs)\b/;
+    const greeted = (fold(rows.map((r) => r.text).join(" ")).match(/(?:sehr geehrter? (?:herr|frau)|liebe[r]?(?: herr| frau| familie)?|hallo|guten tag(?: herr| frau)?|dear(?: mr| ms| mrs)?) (?:dr\. )?([a-z-]{3,})(?: ([a-z-]{3,}))?/) || []).slice(1).filter(Boolean);
+    const isReceiver = (a) => {
+      const above = rows.slice(0, rows.indexOf(a.cell.row)).reverse().filter((r) => r.page === a.page).slice(0, 2).map((r) => cellsOf(r).find((c) => Math.abs(c.x0 - a.cell.x0) < r.h * 1.5)).filter(Boolean);
+      return a.lines.some((c) => SALUTE.test(c.fold)) || above.some((c) => SALUTE.test(c.fold) && c.text.length < 24) || greeted.some((word) => a.lines.some((c) => c.fold.includes(word)));
+    };
+    if (addresses.length > 1) {
+      const receivers = addresses.filter(isReceiver);
+      if (receivers.length && receivers.length < addresses.length) for (const a of addresses.filter((x) => !receivers.includes(x))) {
+        const line = a.lines.find((c) => /[a-z]{3}/.test(c.fold) && !isStreet(c.text) && !NOT_NAME.test(c.fold));
+        if (line) add(line, line.text, 3.2 + (COMPANY.test(line.fold) ? 1 : 0), a.big);
+      }
+    }
+    // "Konto Brillenstube Wolf: DE26 ..."
+    for (const row of rows) {
+      const m = row.text.match(/(?:Konto(?:inhaber(?:in)?)?|Empfänger(?:in)?|zugunsten|an)\s*:?\s+(\p{Lu}[^:,;]{4,45}?)\s*[:,;]\s*(?:IBAN\W*)?DE\d\d/u);
+      if (m) add({ row, words: wordsBetween(row, m.index + m[0].indexOf(m[1]), m.index + m[0].indexOf(m[1]) + m[1].length) }, m[1], 3.4, 1);
+    }
+    // Firmenname groß über der eigenen Anschrift ganz oben, zum Beispiel links im Briefkopf
+    for (const { cell, big } of blocks) if (cell.row.page === 0 && big > 1.2 && rows.indexOf(cell.row) < 3) add(cell, cell.text, 2.4, big);
     if (!names.length) return null;
     // Wer an mehreren Stellen steht, ist der Absender. Die längste Schreibweise gewinnt.
     let best = null;
@@ -524,11 +603,15 @@ const Insight = (() => {
       if (!best || total > best.total + 0.01) best = { total, same };
     }
     const pick = best.same.slice().sort((a, b) => (COMPANY.test(fold(b.value)) ? 1 : 0) - (COMPANY.test(fold(a.value)) ? 1 : 0) || b.points - a.points || b.value.length - a.value.length)[0];
+    // "Wrobel" im Anschriftenfeld, "Dachdeckerei Wrobel" im Kopf: Der vollere Name gilt.
+    const fuller = COMPANY.test(fold(pick.value)) ? null : best.same.find((name) => name.key.length > pick.key.length && name.key.includes(pick.key) && name.value.split(" ").length <= 5 && name.points >= 0.8);
+    if (fuller) return { value: titleCase(fuller.value), words: fuller.words, seen: best.same.length, step: 0 };
     return { value: titleCase(pick.value), words: pick.words, seen: best.same.length, step: 0 };
   }
 
   /* ---------- Angaben je Art ---------- */
 
+  const isYear = (text) => /^(?:19|20)\d\d$/.test(text.trim());
   const readAmounts = (text) => amountsIn(text);
   const lastAmount = (text) => amountsIn(text).slice(-1);
   const readDates = (text, folded) => datesIn(folded);
@@ -561,6 +644,17 @@ const Insight = (() => {
       const rate = rateMatch && [19, 7, 16, 5, 20, 10, 13, 21, 8].includes(Number(rateMatch[1])) ? Number(rateMatch[1]) / 100 : 0;
       if (!named && !(inTable && (rate || own.length >= 3))) return;
       const values = own.map((a) => Math.abs(a.value));
+      // "19%: 0,81 €  7%: 1,98 €": zwei Sätze in einer Zeile
+      const pairs = [...row.fold.matchAll(/(\d{1,2})(?:[.,]\d{1,2})?\s?%\s?:?\s*(\d+[.,]\d{2})(?!\d)/g)];
+      if (named && pairs.length === 2 && own.length === 2 && pairs[0][1] !== pairs[1][1]) {
+        own.forEach((a, i) => lines.push({ ...a, rate: Number(pairs[i][1]) / 100, proven: false, isTotal: false }));
+        return;
+      }
+      // "Steuer 0,54 1,03 1,57": eine Spalte je Satz, zuletzt die Summe
+      if (named && /^\W*(?:steuer|mwst|ust|mehrwertsteuer)\b/.test(row.fold) && !row.fold.includes("%") && own.length === 3 && near(own[0].value + own[1].value, own[2].value) && (!total || own[2].value < total * 0.17)) {
+        lines.push({ ...own[2], rate: 0, proven: true, isTotal: true });
+        return;
+      }
       let pick = null, proven = false;
       if (rate) {
         // Netto, Steuer und Brutto in beliebiger Reihenfolge, oft fehlt eines davon.
@@ -601,9 +695,15 @@ const Insight = (() => {
     [/girocard|\bec[\s-]?(?:cash|karte|lastschrift)?\b|maestro|v\s?pay|debitkarte|debit card/, "EC-Karte"],
     [/kreditkarte|credit card|visa|mastercard|master card|american express|amex|diners/, "Kreditkarte"],
     [/kontaktlos|kontakt os|contactless/, "Kontaktlos"],
-    [/\b(?:bar|barzahlung|cash|bargeld)\b|ruckgeld|wechselgeld|\bruck\b/, "Bar"],
+    [/\b(?:bar|barzahlung|cash|bargeld)\b|ruckgeld|wechselgeld|restgeld|\bruck\b/, "Bar"],
     [/\bkarte(?:nzahlung)?\b|\bcard\b/, "Karte"]
   ];
+
+  /** "erhalten 25,00" und "Rest 1,25": bar bezahlt, auch wenn es niemand hinschreibt. */
+  function cashOnly(rows) {
+    const row = rows.find((r) => /\berhalten\b/.test(r.fold) && amountsIn(r.text).length), back = rows.find((r) => /\b(?:rest|restge ?l?d|zuruck|ruck)\b/.test(r.fold) && amountsIn(r.text).length);
+    return row && back && row !== back ? { value: "Bar", words: row.words } : null;
+  }
 
   function findPayment(rows) {
     for (const [pattern, value] of PAYMENTS) {
@@ -619,12 +719,12 @@ const Insight = (() => {
 
   // Beschriftungen des Endbetrags, die eindeutigsten zuerst.
   const TOTALS = [
-    [/nachzahlung(?:sbetrag)?|noch zu zahlen(?:der betrag)?|restbetrag|restforderung|restsumme|verbleibende[rn]? betrag|noch offen|offener (?:rechnungs)?betrag|zahlbetrag|amount due|balance due|total due|zu uberweisen(?:der betrag)?/g, 10],
-    [/zu zahlen(?:der betrag)?|zu zahlender|parkgebuhr|parkentgelt|fahrpreis|eintrittspreis|rechnungsbetrag|rechnungssumme|rechnungstotal|gesamtrechnungsbetrag|endbetrag|endsumme|endpreis/g, 9],
-    [/gesamtbetrag|gesamtsumme|gesamtpreis|gesamt\s?(?:eur|€|brutto)|summe\s?(?:eur|€|brutto|inkl)|total\s?(?:eur|€|amount)?|bruttobetrag|gesamt inkl|grand total|betrag\s?(?:eur|€|brutto)|honorarsumme|gesamt(?!netto|zahl|flache|menge|gewicht)[a-z]{4,14}/g, 7.5],
+    [/nachzahlung(?:sbetrag)?|noch zu zahlen(?:der betrag)?|restbetrag|restforderung|restsumme|verbleibende[rn]? (?:betrag|zahlung|summe)|eigenanteil(?!\s+von)|noch offen|offener (?:rechnungs)?betrag|zahlbetrag|amount due|balance due|total due|zu entrichten(?:der betrag)?|noch zu bezahlen|bitte kassieren|zu uberweisen(?:der betrag)?/g, 10],
+    [/zu zahlen(?:der betrag)?|zu bezahlen(?:der betrag)?|kostenbetrag|(?:zuzahlung|honorar|gesamtpreis|kosten|rechnungsbetrag) (?:betragt|belauft sich auf)|macht zusammen|zu zahlender|parkgebuhr|parkentgelt|fahrpreis|eintrittspreis|rechnungsbetrag|rechnungssumme|rechnungstotal|gesamtrechnungsbetrag|endbetrag|endsumme|endpreis/g, 9],
+    [/gesamtbetrag|gesamtsumme|gesamtpreis|gesamt\s?(?:eur|€|brutto)|summe\s?(?:eur|€|brutto|inkl)|total\s?(?:eur|€|amount)?|bruttobetrag|gesamt inkl|grand total|honorar\s*:|\bkomplett\b|\bzusammen\b|\binsgesamt(?=\s+\d+[.,\d]*\s?(?:€|eur)[^.]{0,20}(?:berechn|rechnung))|betrag\s?(?:eur|€|brutto)|honorarsumme|gesamt(?!netto|zahl|flache|menge|gewicht)[a-z]{4,14}/g, 7.5],
     [/\bgesamt\b|\bsumme\b|\bbrutto\b|\btotal\b|\bbetrag\b/g, 5]
   ];
-  const NOT_TOTAL = /netto(?!\s+kasse)|zwischensumme|subtotal|sub-total|skonto|mwst|ust\b|umsatzsteuer|mehrwertsteuer|\bvat\b|steuer|rabatt|ersparnis|ubertrag|gegeben|ruckgeld|anzahlung|abschlag|trinkgeld|tip\b|punkte|warenwert|gutschein|minderungsbetrag|einwurf|eingeworfen|erhalten\b|lohnkosten|lohnanteil/;
+  const NOT_TOTAL = /netto(?!\s+kasse)|zwischensumme|subtotal|sub-total|skonto|mwst|ust\b|umsatzsteuer|mehrwertsteuer|\bvat\b|steuer|rabatt|ersparnis|ubertrag|gegeben|ruckgeld|anzahlung|abschlag|trinkgeld|tip\b|punkte|warenwert|gutschein|minderungsbetrag|einwurf|eingeworfen|erhalten\b|lohnkosten|lohnanteil|arbeitslohn|arbeitskosten|enthalten\b|35\s?a\b|\bteile\b|\bmaterial\b|warenwert/;
 
   function findTotal(rows, isReceipt) {
     const amounts = collectAmounts(rows);
@@ -632,16 +732,24 @@ const Insight = (() => {
     rows.forEach((row, index) => {
       TOTALS.forEach(([pattern, weight]) => {
         for (const m of row.fold.matchAll(pattern)) {
-          const before = row.fold.slice(0, m.index);
+          // Was links zu einem anderen Betrag gehört ("Netto 745,20  MwSt. 141,59  Rechnungsbetrag"), sagt hier nichts.
+          const money = (text) => amountsIn(text).filter((a) => !/^\s?%/.test(text.slice(a.to)));
+          const lastValue = money(row.text.slice(0, m.index)).slice(-1)[0];
+          const isHead = !money(row.text).length;
+          const cut = lastValue ? lastValue.to : isHead ? row.fold.lastIndexOf("\t", m.index) + 1 : 0;
+          const before = row.fold.slice(cut, m.index);
           if (/zwischen$|sub-?$|teil$|netto-?$|steuer-?$|mindest$/.test(before)) continue;
-          const rest = row.fold.slice(m.index);
+          const rest = isHead ? row.fold.slice(m.index).split("\t")[0] : row.fold.slice(m.index);
           let points = weight;
+          if (isHead && /\t/.test(row.fold) && /\b(?:menge|einzel(?:preis)?|e-?preis|pos\.?|position|anzahl|stundensatz|satz|leistung|bezeichnung|artikel|beschreibung)\b/.test(row.fold)) points -= 3; // Kopf der Einzelposten
+          if (isReceipt && isHead && /netto|mwst|ust/.test(row.fold)) points -= 5; // Kopf der Steuertabelle
           if (NOT_TOTAL.test(rest) && !/brutto|inkl/.test(rest)) points -= 6;
           else if (NOT_TOTAL.test(before) && !/brutto|inkl/.test(row.fold)) points -= 4;
           for (const place of besideLabel(rows, index, m.index, m.index + m[0].length).slice(0, isReceipt ? 2 : 3)) {
             const values = lastAmount(place.row.text.slice(place.from, place.to).replace(/\([^)]*\)/g, (s) => " ".repeat(s.length)));
             if (!values.length) continue;
             const [value] = values;
+            if (place.step && isReceipt && TAX_WORD.test(place.row.fold)) break;
             if (/^\s*$/.test(row.text.slice(m.index + m[0].length)) === false && place.step) points -= 2;
             const height = middleOf(wordsBetween(place.row, place.from + value.from, place.from + value.to).map((w) => w.h)) / (middleOf(rows.map((r) => r.h)) || 1);
             candidates.push({ value: value.value, points: points - place.step * 0.7 + (height > 1.2 ? 1 : 0), label: m[0], index, words: wordsBetween(place.row, place.from + value.from, place.from + value.to) });
@@ -649,6 +757,11 @@ const Insight = (() => {
           }
         }
       });
+    });
+    if (isReceipt) rows.forEach((row, index) => {
+      if (!/^\W*(?:zu (?:be)?zahlen|summe|gesamt|total|endbetrag|betrag)\W*$/.test(row.fold)) return;
+      const next = rows[index + 1], own = next ? amountsIn(next.text) : [];
+      if (own.length === 1 && own[0].value > 0) candidates.push({ value: own[0].value, points: 7.5, label: "darunter", index: index + 1, words: wordsBetween(next, own[0].from, own[0].to) });
     });
     const positive = candidates.filter((c) => c.value > 0);
     const paid = candidates.some((c) => c.value === 0 && c.points > 7) ;
@@ -665,6 +778,8 @@ const Insight = (() => {
       c.points += Math.min(1.2, (same - 1) * 0.4);
       const parts = amounts.filter((a) => a.value > 0 && a.value < c.value);
       c.proven = parts.some((a) => parts.some((b) => a !== b && near(a.value + b.value, c.value) && (TAX_WORD.test(a.row.fold) || TAX_WORD.test(b.row.fold) || a.index === b.index)));
+      // Rest = Summe minus Anzahlung
+      if (!c.proven && c.points > 6) c.proven = amounts.some((a) => a.value > c.value && amounts.some((b) => b !== a && near(a.value - Math.abs(b.value), c.value) && /anzahlung|vorauszahlung|abschlag|abzug|abzuglich|gutschrift|bereits|ubernimmt|erstatt/.test(b.row.fold)));
       if (!c.proven) {
         // Summe der Einzelposten über der Endsumme
         const items = rows.slice(0, c.index).map((r, i) => amounts.filter((a) => a.index === i).slice(-1)[0]).filter((a) => a && !TAX_WORD.test(a.row.fold) && !/summe|gesamt|total|netto/.test(a.row.fold));
@@ -673,7 +788,15 @@ const Insight = (() => {
       if (c.proven) c.points += 1.2;
     }
     positive.sort((a, b) => b.points - a.points || b.value - a.value);
-    const best = positive[0];
+    let best = positive[0];
+    // Nur ein Nettobetrag gefunden: Steht Netto plus Steuer irgendwo gedruckt, ist das der Rechnungsbetrag.
+    if (best.points < 3) for (const tax of amounts.filter((a) => TAX_WORD.test(a.row.fold))) {
+      const gross = amounts.find((a) => a.value > best.value && near(a.value, best.value + tax.value));
+      if (gross) { best = { ...best, value: gross.value, words: gross.words, index: gross.index, points: 5 }; break; }
+    }
+    // Nach einer Anzahlung bleibt weniger zu zahlen. Ist der Rest nicht zu finden, gilt die Summe als unsicher.
+    const early = !isReceipt && amounts.some((a) => a.index > best.index && a.index - best.index < 5 && a.row.text.length < 75 && /anzahlung|vorauszahlung|abschlag|abzug|abzuglich|gutschrift|bereits|ubernimmt|ubernommen|erstatt/.test(a.row.fold) && Math.abs(a.value) < best.value && !near(Math.abs(a.value), best.value));
+    if (early || best.points <= 0) return { ...best, proven: false, paid };
     const rival = positive.find((c) => !near(c.value, best.value) && c.points > best.points - 1);
     const seen = amounts.filter((a) => near(a.value, best.value)).length;
     return { ...best, proven: best.proven || (seen > 1 && !rival), rival: Boolean(rival), paid };
@@ -689,13 +812,13 @@ const Insight = (() => {
 
   /** Datum eines Bons oder Briefs: beschriftet, sonst das erste passende. */
   function findDate(rows, label) {
-    const named = label ? labelled(rows, label, readDates) : [];
+    const named = label ? labelled(rows, label, readDates).filter((d) => !/termin/.test(d.row.fold)) : [];
     if (named.length) return { ...named[0], named: true };
     const others = [];
     rows.forEach((row, index) => {
       for (const d of datesIn(row.fold)) {
         const before = row.fold.slice(0, d.from);
-        const bad = /liefer|leistung|geb\.|geboren|bestell|gultig|bis\s*(?:zum\s*)?$|zeitraum|einfahrt|fallig|vom\s*$.*lieferschein|umtausch|punkte|registriert|stand/.test(before.slice(-40)) ? 3 : 0;
+        const bad = /liefer|leistung|geb\.|geboren|bestell|gultig|bis\s*(?:zum\s*)?$|zeitraum|einfahrt|fallig|vom\s*$.*lieferschein|umtausch|punkte|registriert|lastschrift|eingezogen|abgebucht|stand|termin|nachste/.test(before.slice(-40)) ? 3 : 0;
         const letter = /[a-z]{3,},?\s*(?:den|am)?\s*$/.test(before) && /,/.test(before.slice(-14)) ? 1.5 : 0;
         others.push({ ...d, row, index, words: wordsBetween(row, d.from, d.to), points: letter - bad - index * 0.004 });
       }
@@ -704,17 +827,30 @@ const Insight = (() => {
     return others[0] && others[0].points > -2.5 ? { ...others[0], named: false, several: new Set(others.map((o) => o.value)).size > 1 } : null;
   }
 
+  /** Gegeben minus Rückgeld ist die Summe. Das hilft, wenn deren Zeile fehlt oder unlesbar ist. */
+  function checkCash(rows, total) {
+    const amounts = collectAmounts(rows);
+    const named = (pattern) => amounts.find((a) => pattern.test(a.row.fold) && a.value > 0);
+    const given = named(/\b(?:bargeld|gegeben|geg\.|bar|erhalten|cash)\b/), back = named(/\b(?:ruckgeld|wechselgeld|zuruck|rest|change)\b/);
+    if (!given || !back || given.index === back.index || back.value >= given.value) return total;
+    const value = Math.round((given.value - back.value) * 100) / 100;
+    if (total && near(total.value, value)) return { ...total, proven: true };
+    const printed = amounts.find((a) => near(a.value, value));
+    if (total && total.proven && !printed) return total;
+    return printed ? { ...printed, proven: true } : { ...given, value, words: [...given.words, ...back.words], proven: false };
+  }
+
   function readReceipt({ rows, flow, pages, currency }) {
     const fields = [];
     const shop = findShop(rows, pages);
     if (shop) fields.push(field("haendler", "Laden", shop.value, shop.words, isClear(shop.words, 60), shop.value));
     const date = findDate(rows, /(?<![a-z])datum\b|\bdate\b|bezahlt\b|ausfahrt\b|verkauft am/g);
     if (date) fields.push(field("datum", "Datum", showDate(date.value), date.words, isClear(date.words, 60) && (date.named || !date.several) && isRecent(date.value), date.value));
-    const total = findTotal(rows, true);
+    const total = checkCash(rows, findTotal(rows, true));
     if (total) fields.push(field("summe", "Summe", showAmount(total.value, currency), total.words, total.proven && isClear(total.words, 50), total.value));
     const tax = findTax(rows, total && total.value);
     if (tax) fields.push(field("mwst", "MwSt.", showAmount(tax.value, currency), tax.words, tax.proven && isClear(tax.words, 50), tax.value));
-    const payment = findPayment(rows);
+    const payment = findPayment(rows) || cashOnly(rows);
     if (payment) fields.push(field("zahlart", "Bezahlt mit", payment.value, payment.words, isClear(payment.words, 60), payment.value));
     // Wie lange lässt sich etwas zurückgeben?
     const back = sentencesOf(flow).map((s) => ({ s, span: /umtausch|ruckgabe|zuruckgeben|return/.test(s.fold) ? spansIn(s.fold).find((x) => x.days >= 5) : null })).find((x) => x.span);
@@ -741,6 +877,8 @@ const Insight = (() => {
       const more = text.slice(from).match(/^\d{1,5}(?: \d{2,5})+(?![.,/]\d)/);
       if (more) value = more[0];
     }
+    // "FW 26 004417"
+    if (/^[A-Z]{1,3} \d{2,5}$/.test(value)) { const more = text.slice(from).match(/^[A-Z]{1,3} \d{2,5} \d{3,7}\b/); if (more) value = more[0]; }
     value = value.replace(/[.,/-]+$/, "").replace(/^0(?=[A-Z])/, "O");
     if (datesIn(value).length && value.length < 11) return [];
     return [{ value, from, to: from + value.length }];
@@ -772,12 +910,12 @@ const Insight = (() => {
         if (/\d{1,2}\.\s?\d{1,2}\.\s?(?:\d{2,4})?\s*(?:bis|-)\s*(?:zum\s*)?$/.test(before) || /^\s*(?:bis|-)\s*(?:zum\s*)?\d{1,2}\./.test(rows1.slice(d.to))) continue; // Zeitraum
         if (invoiceDate && (d.value < invoiceDate || (d.value === invoiceDate && !/(?:bis|zum|spatestens|fallig)\s*(?:am|zum)?\s*$/.test(before)))) continue;
         const lead = /(?:bis|am|zum|by|on|spatestens)(?: zum| dem| den)?\s*$/.test(before) ? 3 : 0;
-        options.push({ value: d.value, points: 4 + lead + (PAY_WORD.test(part) ? 1 : 0) - (/abschlag|monatlich|jeweils/.test(rows1) ? 3 : 0), words: wordsBetween(flow, sentence.from + d.from, sentence.from + d.to), proven: lead > 0 });
+        options.push({ value: d.value, points: 4 + lead + (/(?:spatestens|allerspatestens)(?: am| bis| zum)*\s*$/.test(before) ? 2.5 : 0) + (PAY_WORD.test(part) ? 1 : 0) - (/abschlag|monatlich|jeweils/.test(rows1) ? 3 : 0), words: wordsBetween(flow, sentence.from + d.from, sentence.from + d.to), proven: lead > 0 });
       }
       for (const span of spansIn(rows1)) {
         const part = cut(span.from);
         if (isDiscount(part) || span.days > 120) continue;
-        if (/widerr|ruckgabe|rucksend|einwend|beanstand|reklam|widerspr|mangel|verzug|mahn|kundig|aufbewahr|return|object/.test(part) && !/zahlbar|uberweis/.test(part)) continue;
+        if (/widerr|ruckgabe|rucksend|einwend|einspruch|beanstand|reklam|widerspr|mangel|verzug|mahn|kundig|aufbewahr|return|object/.test(part) && !/zahlbar|uberweis/.test(part)) continue;
         if (/jahr/.test(span.value.toLowerCase())) continue;
         const lead = /(?:innerhalb|binnen|within|in|net|netto|ziel:?|nach)(?: von)?\s*$/.test(rows1.slice(Math.max(0, span.from - 22), span.from)) ? 2 : 0;
         const tail = /^\s*(?:nach|ab|of|after|from|netto|net|ohne)\b/.test(rows1.slice(span.to)) ? 1.5 : 0;
@@ -796,16 +934,40 @@ const Insight = (() => {
     const fields = [];
     const sender = findSender(rows, pages);
     if (sender) fields.push(field("absender", "Von", sender.value, sender.words, sender.seen > 1 && isClear(sender.words, 45), sender.value));
-    const numbers = labelled(rows, NUMBER_LABEL, readNumber);
+    const numbers = labelled(rows, NUMBER_LABEL, readNumber).filter((n) => !isYear(n.value));
+    if (!numbers.length) numbers.push(...labelled(rows, /rechnung[^\n\t]{0,16}\b(?:nr\b\.?|n[°ºo]\.?|nummer)\s*:?/g, readNumber).filter((n) => !isYear(n.value)));
+    if (!numbers.length) numbers.push(...labelled(rows, /rechnung[^\n]{0,10}\t\W*(?:nr\b\.?|n[°ºo]\.?|nummer)\s*:?/g, readNumber).filter((n) => !isYear(n.value)));
     if (!numbers.length) numbers.push(...labelled(rows, /(?:^|\t|\s)(?:[a-z]+-?)?(?:rechnung|invoice)\b\s*:?/g, readNumber, { below: false }));
     if (!numbers.length) numbers.push(...labelled(rows, /(?:^|\t)\s*(?:rechnung|invoice)\b\s*:?/g, readNumber));
     if (!numbers.length) numbers.push(...labelled(rows.slice(0, 14), /(?:^|\t)\s*nr\b\.?\s*:/g, readNumber, { below: false }));
+    // "Gebührenrechnung 2026 / 1187", "RG 26-7705", "#2026-14", "Aktenzeichen: PR-26-0215"
+    const loose = (pattern) => rows.slice(0, 40).flatMap((row) => {
+      const m = row.text.match(pattern);
+      return m ? [{ value: m[1].replace(/\s+$/, ""), words: wordsBetween(row, m.index + m[0].indexOf(m[1]), m.index + m[0].indexOf(m[1]) + m[1].length) }] : [];
+    });
+    const split = loose(/[Rr]echnung(?:\s+Nr\.?)?\s*:?\s+((?:19|20)\d\d\s?\/\s?\d{2,6})\b/);
+    if (split.length && (!numbers.length || isYear(numbers[0].value.slice(0, 4)))) numbers.unshift(split[0]);
+    const weak = numbers.length > 0;
+    if (!numbers.length) numbers.push(...labelled(rows, /rechn\.?\s?-?\s?(?:nr|no)\b\.?\s*:?/g, readNumber));
+    if (!numbers.length) numbers.push(...loose(/(?:^|\s|\t)((?:RG|RE|RNR|INV|AR|SR)[ .-]?\d[\w./-]{2,})/), ...loose(/^\W*No\.?\s+([A-Z]{0,4}-?\d[\w./-]{2,})/), ...loose(/#\s?(\d[\w./-]{3,})/));
+    if (!numbers.length) numbers.push(...labelled(rows, /(?:unser )?(?:aktenzeichen|zeichen)\s*:?|\bbeleg\b(?!\s*(?:liegt|bei))|kassenbuch-?nr\.?/g, readNumber).filter((n) => !isYear(n.value)));
+    if (!numbers.length) { const code = rows.slice(0, 12).flatMap((row) => cellsOf(row)).find((c) => /^[A-Z]{1,4}[- ]?\d{2,}[\d/-]*$/.test(c.text.trim()) && !/^DE/.test(c.text)); if (code) numbers.push({ value: code.text.trim(), words: code.words }); }
     const number = numbers[0];
     if (number) {
       const twice = letters(flow.text).split(letters(number.value)).length > 2;
-      fields.push(field("nummer", "Rechnungsnummer", number.value, number.words, isClear(number.words, twice ? 40 : 75), number.value));
+      fields.push(field("nummer", "Rechnungsnummer", number.value, number.words, (weak || twice) && isClear(number.words, twice ? 40 : 75), number.value));
     }
-    const date = findDate(rows, /rechnungsdatum|invoice date|belegdatum|ausstellungsdatum|datum der rechnung|date of issue|(?<![a-z])datum\b(?!\s+(?:der|des))(?![^\n]*(?:leistung|betrag|goa))|rechnung[^\n]{0,40}\bvom\b|(?<![a-z]|zeit |zeitraum |zeitraum: |dauer |abschlag |angebot |bestellung |auftrag |lieferschein |anzahlung |vertrag |leistung |lieferung )vom\b|(?<![a-z])date\b/g);
+    const strict = findDate(rows, /rechnungsdatum|invoice date|belegdatum|ausstellungsdatum|datum der rechnung|date of issue|ausgestellt(?: am)?/g);
+    // Briefkopf: "Tübingen, 23.02.2026" oder ein Datum allein rechts oben
+    const letterhead = rows.filter((row) => row.page === 0 && row.y < pages[0].height * 0.45).flatMap((row) => cellsOf(row).flatMap((cell) => {
+      if (!/^\W*(?:[a-z][a-z .-]{2,28},?\s+(?:den\s+)?)?\d{1,2}\.?\s?(?:\d{1,2}\.|[a-z]{3,9})\s?\d{2,4}\W*$/.test(cell.fold)) return [];
+      if (/gultig|fallig|liefer|leistung|bis|vom|termin|abbuch|bestell|zeitraum/.test(cell.fold)) return [];
+      const place = /[a-z]{3,},/.test(cell.fold);
+      return datesIn(cell.fold).slice(0, 1).map((d) => ({ value: d.value, words: cell.words, named: place, several: false, place }));
+    }));
+    const letter = letterhead.find((d) => d.place) || (letterhead.length === 1 ? letterhead[0] : null);
+    const plainDate = findDate(rows, /(?<![a-z])datum\b(?!\s+(?:der|des))(?![^\n]*(?:leistung|betrag|goa))|(?:rechnung|#\s?\d[\w-]{3,})[^\n]{0,40}\bvom\b|(?<![a-z])date\b/g);
+    const date = strict && strict.named ? strict : letter && letter.place ? letter : plainDate && plainDate.named ? plainDate : letter ? letter : findDate(rows, /rechnungsdatum|invoice date|belegdatum|ausstellungsdatum|datum der rechnung|date of issue|(?<![a-z])datum\b(?!\s+(?:der|des))(?![^\n]*(?:leistung|betrag|goa))|rechnung[^\n]{0,40}\bvom\b|(?<![a-z]|zeit |zeitraum |zeitraum: |dauer |abschlag |angebot |bestellung |auftrag |lieferschein |anzahlung |vertrag |leistung |lieferung )vom\b|(?<![a-z])date\b/g);
     if (date) fields.push(field("datum", "Rechnungsdatum", showDate(date.value), date.words, isClear(date.words, 60) && (date.named || !date.several) && isRecent(date.value), date.value));
     const total = findTotal(rows, false);
     if (total) fields.push(field("betrag", "Betrag", showAmount(total.value, currency), total.words, total.proven && isClear(total.words, 50), total.value));
@@ -849,9 +1011,11 @@ const Insight = (() => {
 
   /* ---------- Vertrag ---------- */
 
-  const ROLE = "(?:unter|haupt)?(?:vermieter|mieter|arbeitgeber|arbeitnehmer|auftragnehmer|auftraggeber|verkaufer|kaufer|leasinggeber|leasingnehmer|darlehensgeber|darlehensnehmer|kreditgeber|kreditnehmer|versicherer|versicherungsnehmer|versicherte person|ausbildende|auszubildende|lieferant|kunde|kundin|teilnehmer|gast|schuler|patient|darlehnsgeber|anbieter|mitglied|studio|verein|verpachter|pachter|lizenzgeber|lizenznehmer|dienstleister|dienstverpflichtete|dienstberechtigte|betreiber|nutzer|eigentumer|verwalter|agentur|fotograf|bank|besteller|unternehmer|bauherr|makler|veranstalter|kunstler|berater|mandant|praktikumsbetrieb|praktikant|betrieb|trager|erziehungsberechtigte|sorgeberechtigte|ubergeber|ubernehmer|landlord|tenant|employer|employee|client|contractor|provider|customer|seller|buyer|lender|borrower|licensor|licensee|company|consultant)(?:in|innen|r|n)?";
-  const ROLE_ALONE = new RegExp(`^\\W*(?:(?:der|die|das|als|the|vertragspartner(?:in)?)\\s)?(${ROLE})(?:\\s?\\([^)]*\\)|\\s?/\\s?(?:in|-in))?\\W*$`);
+  const ROLE = "(?:unter|haupt|liegeplatz|stall)?(?:vermieter|einsteller|beschaftigte|genossenschaft|gemeinschaft|lizenzpartner|mieter|arbeitgeber|arbeitnehmer|auftragnehmer|auftraggeber|verkaufer|kaufer|leasinggeber|leasingnehmer|darlehensgeber|darlehensnehmer|kreditgeber|kreditnehmer|versicherer|versicherungsnehmer|versicherte person|ausbildende|auszubildende|lieferant|kunde|kundin|teilnehmer|gast|schuler|patient|darlehnsgeber|anbieter|mitglied|studio|verein|verpachter|pachter|lizenzgeber|lizenznehmer|dienstleister|dienstverpflichtete|dienstberechtigte|betreiber|nutzer|eigentumer|verwalter|agentur|fotograf|bank|besteller|unternehmer|bauherr|makler|veranstalter|kunstler|berater|mandant|abonnent|verlag|eltern|hauptmieter|leasinggesellschaft|gesellschaft|ausbildungsbetrieb|sie|nutzende|bezieher|sparer|praktikumsbetrieb|praktikant|betrieb|trager|erziehungsberechtigte|sorgeberechtigte|ubergeber|ubernehmer|landlord|tenant|employer|employee|client|contractor|provider|customer|seller|buyer|lender|borrower|licensor|licensee|company|consultant)(?:in|innen|r|n)?";
+  const ROLE_ALONE = new RegExp(`^\\W*(?:(?:der|die|das|als|the|ihr|ihre|unser|unsere|vertragspartner(?:in)?)\\s)?(${ROLE})(?:\\s?\\([^)]*\\)|\\s?/\\s?(?:in|-in))?\\W*$`);
   const ROLE_LEAD = new RegExp(`^\\W*(?:(?:der|die|the)\\s)?(${ROLE})(?:\\s?\\([^)]*\\))?\\s*:\\s*(?=\\S)`);
+
+  const ROLE_BEHIND = new RegExp(`\\s?\\((?:der |die |the |als )?["„“”,]*${ROLE}["„“”]*\\)`);
 
   const ROLE_WORDS = ["vermieter", "arbeitgeber", "arbeitnehmer", "auftragnehmer", "auftraggeber", "verkaufer", "leasinggeber", "leasingnehmer", "darlehensgeber",
     "darlehensnehmer", "versicherer", "versicherungsnehmer", "ausbildender", "auszubildender", "lieferant", "verpachter", "lizenzgeber", "lizenznehmer"];
@@ -886,7 +1050,7 @@ const Insight = (() => {
     return value;
   }
   const NO_NAME = /^(?:vorstand|gesellschaft(?:er)?|privat(?:person(?:en)?|leuten)|parteien|beiden|unternehmen|eheleute[n]?|verein)(?:\s(?:und|oder)\s\S+)?$|^(?:gesellschaftern?|privat|unternehmern?|verbrauchern?)\s(?:und|oder|an|fur)\b/;
-  const isName = (text) => letters(text).length >= 4 && (!/\d{2}/.test(text) || COMPANY.test(fold(text))) && !isStreet(text) && !NO_NAME.test(fold(text)) && /^\p{Lu}/u.test(text) && text.split(" ").length <= 12 &&
+  const isName = (text) => letters(text).length >= 4 && (!/\d{2}/.test(text) || COMPANY.test(fold(text))) && !isStreet(text) && !NO_NAME.test(fold(text)) && /^\p{Lu}/u.test(text) && text.split(" ").length <= 12 && !/\b(?:wir|haften|wird|werden|ist|sind|nicht|gilt|akte|ausfertigung)\b/.test(fold(text)) && !/^(?:pramie|beitrag|kosten|preis) /.test(fold(text)) &&
     !/^(?:datum|ort|unterschrift|adresse|anschrift|name|telefon|geboren|strase|zwischen|und\b|vertrag|seite|kunden|geburts|tarif)/.test(fold(text));
 
   function findParties(rows, flow, pages) {
@@ -905,7 +1069,9 @@ const Insight = (() => {
     const first = rows.filter((row) => row.page === 0 && row.y < pages[0].height * 0.72);
 
     // "zwischen A und B"
-    const start = first.findIndex((row) => /(?:^|\s)zwischen\b[^a-z]*(?:$|der|dem|frau|herrn?|firma)?|\bbetween\b|\bvereinbaren\b/.test(row.fold) && !/zwischen (?:den|beiden|uns)/.test(row.fold));
+    // Mitten im Satz ist es eine Zeitangabe: "zwischen Weihnachten und Neujahr"
+    const isLead = (row) => { const lead = row.fold.slice(0, row.fold.search(/zwischen\b|between\b/)); return letters(lead).length < 14 || /vertrag|vereinbarung|agreement|made|wird/.test(lead); };
+    const start = first.findIndex((row) => isLead(row) && /(?:^|\s)zwischen\b[^a-z]*(?:$|der|dem|frau|herrn?|firma)?|\bbetween\b|\bvereinbaren\b/.test(row.fold) && !/zwischen (?:den|beiden|uns)/.test(row.fold));
     if (start >= 0) {
       let expect = true;
       const same = first[start].text.replace(/^.*?(?:zwischen|between)\s*:?\s*/i, "");
@@ -921,6 +1087,44 @@ const Insight = (() => {
         }
         if (expect && !/nachfolgend|im folgenden/.test(row.fold.slice(0, 14))) { add(row.text, wordsBetween(row, 0, row.text.length).slice(0, 5), true, 3); expect = false; }
       }
+    }
+    // Im Fließtext: "Vertragsparteien sind A, Straße 1, 12345 Ort, nachfolgend ..., sowie B, ...", "a) A, Straße 1, 12345 Ort"
+    const limit = first.length ? first[first.length - 1] : null;
+    let end = flow.text.length;
+    if (limit && limit.words.length) { const at = flow.text.indexOf(limit.words[0].text); if (at > 0) end = Math.min(end, Math.max(at, 1800)); }
+    const head = flow.text.slice(0, Math.min(end, 2600)).replace(/\n/g, " ");
+    const inText = [];
+    const put = (m, name) => {
+      const at = m.index + m[0].indexOf(name);
+      const value = name.replace(/^(?:der|die|dem|den|Herrn?|Frau|Firma)\s+/, "").trim();
+      if (letters(value).length < 5 || isStreet(value) || isRole(fold(value)) || /\b(?:wird|werden|ist|sind|vertrag|zwischen)\b/.test(fold(value)) || value.split(" ").length > 9) return;
+      if (!COMPANY.test(fold(value)) && value.split(/\s+/).filter((part) => /^\p{Lu}/u.test(part)).length < 2) return;
+      const key = letters(value);
+      if (inText.some((p) => p.key.includes(key.slice(0, 12)) || key.includes(p.key.slice(0, 12)))) return;
+      inText.push({ value, key, words: wordsBetween(flow, at, at + name.length).slice(0, 6), sure: true, points: 3.2, at });
+    };
+    const LEAD = "(?:^|[.:;]\\s|\\b(?:zwischen|und|sowie|sind|and|between)\\s|(?:^|\\s)[ab12][).]\\s)";
+    for (const m of head.matchAll(new RegExp(`${LEAD}(\\p{Lu}[^,:;()]{3,70}?)(?:,\\s*(?:Inh\\.|Inhaber(?:in)?|vertreten|geb\\.|geboren)[^,]{3,50})?,\\s+[^,;:]{3,40}\\s\\d+\\s?[a-z]?,\\s*\\d{5}\\s+\\p{Lu}`, "gu"))) put(m, m[1]);
+    for (const m of head.matchAll(/(\p{Lu}\S*(?:eigentümer|eigentimer|eigentumer|erben|güter)gemeinschaft[^,:;()]{3,50}),\s*\d{5}\s+\p{Lu}/gu)) put(m, m[1]);
+    // "Stiftung Abendsonne als Arbeitgeberin und Bintou Camara, ..., als Beschäftigte"
+    for (const m of head.matchAll(/(\p{Lu}[^,:;()]{4,60}?)(?:,[^:;()]{5,70},)?\s+als\s+\p{Lu}\p{L}{4,}\s+und\s+(\p{Lu}[^,:;()]{4,60}?)(?:,|\s+als\s)/gu)) { put(m, m[1].replace(/^.*\d\s/, "")); put(m, m[2]); }
+    if (inText.length > 1) for (const p of inText.sort((a, b) => a.at - b.at).slice(0, 2)) if (!parties.some((q) => q.key.includes(p.key.slice(0, 12)) || p.key.includes(q.key.slice(0, 12)))) parties.push(p);
+    // Formular mit der Beschriftung unter der Linie: "Judith Kaluza" / "Straße 1, 12345 Ort" / "Mieterin (Name, Anschrift)"
+    for (const row of first) for (const cell of cellsOf(row)) {
+      if (!/\((?:vor)?name[^)]*\)?/.test(cell.fold) || cell.text.length > 50) continue;
+      const index = rows.indexOf(row);
+      const above = [1, 2, 3].map((k) => rows[index - k]).filter((x) => x && x.page === row.page && row.y - x.y < row.h * 6).map((x) => cellsOf(x).find((c) => Math.abs(c.x0 - cell.x0) < row.h * 2)).filter(Boolean);
+      const name = above.find((c) => !/\d/.test(c.text) && isName(personName(c.text)) && !isRole(c.fold));
+      if (name) add(name.text, name.words, true, 3.2);
+    }
+    // "Liftwerk Süd GmbH (Auftragnehmerin)": Name mit der Rolle in Klammern
+    for (const row of first) for (const cell of cellsOf(row)) {
+      const m = cell.fold.match(ROLE_BEHIND);
+      if (!m || m.index < 5) continue;
+      const name = cell.text.slice(0, m.index).replace(/^\W*(?:\d[.)]\s*)?/, "").split(/,\s/)[0].trim();
+      const key = letters(name);
+      if (key.length < 5 || !/^\p{Lu}/u.test(name) || name.split(" ").length > 8 || parties.some((p) => p.key.includes(key.slice(0, 12)) || key.includes(p.key.slice(0, 12)))) continue;
+      parties.push({ value: name, key, words: wordsBetween(row, cell.from, cell.from + m.index).slice(0, 6), sure: true, points: 3 });
     }
     // Rollen als Überschrift über dem Namen oder davor: "Vermieter" / "Vermieter: Anna Muster"
     for (const row of first) {
@@ -962,7 +1166,7 @@ const Insight = (() => {
       if (at < 0) return;
       const own = row.text.slice(0, at);
       if (letters(own).length > 5) add(own, wordsBetween(row, 0, at), true, 2);
-      else for (const back of first.slice(Math.max(0, i - 3), i)) if (isName(personName(back.text))) { add(back.text, back.words, true, 2); break; }
+      else for (const back of first.slice(Math.max(0, i - 3), i)) if (!/vertrag\b|vereinbarung/.test(back.fold) && !/^\W*(?:und|zwischen|im folgenden|nachfolgend)\b/.test(back.fold) && isName(personName(back.text))) { add(back.text, back.words, true, 2); break; }
     });
     // Zwei Anschriften nebeneinander oder untereinander, auch wenn die Überschrift unlesbar ist
     if (parties.length < 2) first.forEach((row, i) => {
@@ -973,6 +1177,26 @@ const Insight = (() => {
         if (name) add(name.text, name.words, false, 1);
       }
     });
+    // Vertrag als Brief: Unter "Herrn" oder "Frau" steht der Empfänger.
+    if (parties.length < 2) for (const row of first) if (row.y < pages[0].height * 0.4 && /^\W*(?:herrn?|frau|familie|eheleute|herrn? und frau|frau und herrn?)\W*$/.test(cellsOf(row)[0].fold)) {
+      const next = rows[rows.indexOf(row) + 1];
+      if (next) add(cellsOf(next)[0].text, cellsOf(next)[0].words.slice(0, 3), true, 2);
+    }
+    // "Name | Straße 5, 12345 Ort" in zwei Spalten, auch wenn die Beschriftung davor unlesbar ist
+    if (parties.length < 2) for (const row of first) {
+      const cells = cellsOf(row), at = cells.findIndex((cell) => /\d+\s?[a-z]?,\s*\d{5}\s+[a-z]/.test(cell.fold));
+      if (at > 0 && !/\d/.test(cells[at - 1].text)) add(cells[at - 1].text, cells[at - 1].words, false, 1.2);
+    }
+    // Unter den Unterschriften stehen oft beide Namen nebeneinander.
+    if (parties.length < 2) for (const row of rows) {
+      const cells = cellsOf(row);
+      if (cells.length !== 2 || row.page * 2 + row.y / row.height < 0.5) continue;
+      const known = cells.findIndex((cell) => parties.some((p) => letters(cell.text).includes(p.key.slice(0, 12))));
+      if (known < 0) continue;
+      const other = cells[1 - known];
+      const name = other.text.replace(/^[^:]{3,24}:\s*/, "");
+      if (!/\d/.test(name) && !isRole(other.fold)) add(name, other.words, true, 1.5);
+    }
     parties.sort((a, b) => b.points - a.points);
     const place = (p) => (p.words[0] ? p.words[0].y + p.words[0].x / 1e4 : 1e9);
     return parties.slice(0, 3).filter((p, i) => i < 2 || p.points >= 3).sort((a, b) => place(a) - place(b));
@@ -1075,6 +1299,12 @@ const Insight = (() => {
     return text === source.text ? source : { ...source, text, fold: fold(text), cells: undefined, sentences: undefined };
   }
 
+  /** Gehört das Datum zum Ende? "endet voraussichtlich am 31. Juli", "erstmals zum 30.04. gekündigt" */
+  function isLeaving(text, from, to) {
+    const before = text.slice(Math.max(0, from - 90), from).split(/ und (?=beginnt|startet)|[;:]/).pop(), after = text.slice(to, to + 70);
+    return /\b(?:endet|enden|endend|ending|ends|erlischt)\b(?![^.]*\bbeginn)/.test(before) || (/erstmals|fruhestens|spatestens/.test(before.slice(-30)) && /kundig|kundbar|beendet/.test(before + after));
+  }
+
   function readContract({ rows: allRows, flow: allFlow, pages, currency, title }) {
     const rows = allRows.map(withoutEmptyBoxes), flow = withoutEmptyBoxes(allFlow);
     const fields = [];
@@ -1095,23 +1325,25 @@ const Insight = (() => {
     const isSale = /kaufvertrag|purchase/.test(kind) || (/kaufpreis/.test(flow.fold) && !/laufzeit|kundigungsfrist|unbestimmte zeit/.test(flow.fold));
 
     // Beginn
-    const START = /(?:vertrags|miet|versicherungs|liefer|ausbildungs|arbeits|leasing|nutzungs|pacht|leistungs|mitgliedschafts|kurs)?-?beginn\b|beginn (?:des|der) [a-z]+|(?:beginnt|beginnend|gultig|wirksam|besteht|startet)\s(?:am|ab|mit|zum)(?: dem)?|laufzeit ab|start date|commence(?:s|ment)?(?: date)?(?: on)?|starts on|effective (?:date|as of|from)|with effect from|eintrittsdatum|eintritt am|mit wirkung (?:vom|zum|ab)|ab dem|(?:eingestellt|tatig) (?:ab|zum)|\b(?:aktivierung|wirksamwerden|wirksam|einzug|startschuss|vertragsstart|starttermin|start|eintritt|beitritt|arbeitsantritt|dienstantritt|inkrafttreten|in kraft|bezug|freischaltung)\b(?:\s(?:am|ab|zum|seit))?\s?:?|ubergabe(?:termin)?/g;
+    const START = /(?:vertrags|miet|versicherungs|liefer|ausbildungs|arbeits|leasing|nutzungs|pacht|leistungs|mitgliedschafts|kurs)?-?beginn\b|beginn (?:des|der) [a-z]+|(?:beginnt|beginnend|gultig|wirksam|besteht|startet)\s(?:am|ab|mit|zum)(?: dem)?|laufzeit ab|start date|commence(?:s|ment)?(?: date)?(?: on)?|starts on|effective (?:date|as of|from)|with effect from|eintrittsdatum|eintritt am|mit wirkung (?:vom|zum|ab)|ab dem|(?:eingestellt|tatig) (?:ab|zum)|erste lieferung|anschlusstermin|\b(?:aktivierung|wirksamwerden|wirksam|einzug|startschuss|vertragsstart|starttermin|start|eintritt|beitritt|arbeitsantritt|dienstantritt|inkrafttreten|in kraft|bezug|freischaltung)\b(?:\s(?:am|ab|zum|seit))?\s?:?|ubergabe(?:termin)?/g;
     let begin = null;
     if (!isSale) {
-      const options = labelled(rows, START, readDates).map((o) => ({ ...o, points: (/ubergabe|ab dem/.test(o.label) ? 1 : 4) - o.step * 0.5 }));
+      const options = labelled(rows, START, readDates).filter((o) => !rows.some((row) => row.page === (o.words[0] || {}).page && row.words.includes(o.words[0]) && isLeaving(row.fold, row.fold.length, row.fold.length))).map((o) => ({ ...o, points: (/ubergabe|ab dem/.test(o.label) ? 1 : 4) - o.step * 0.5 }));
       for (const s of sentences) for (const m of s.fold.matchAll(START)) {
         const d = datesIn(s.fold.slice(m.index + m[0].length, m.index + m[0].length + 60))[0];
-        if (!d) continue;
+        if (!d || isLeaving(s.fold, m.index + m[0].length + d.from, m.index + m[0].length + d.to)) continue;
         const at = s.from + m.index + m[0].length;
         options.push({ value: d.value, points: /ubergabe|ab dem/.test(m[0]) ? 1 : 3.5, words: wordsBetween(flow, at + d.from, at + d.to) });
       }
       // Das Verb steht oft erst nach dem Datum: "Der Vertrag wird am 1. Juli wirksam", "tritt zum 1. April in die Dienste"
       for (const s of sentences) for (const d of datesIn(s.fold)) {
         const before = s.fold.slice(Math.max(0, d.from - 90), d.from), after = s.fold.slice(d.to, d.to + 70);
+        if (/voraussichtlich/.test(before.slice(-24)) && !/beginn/.test(before)) continue;
         const range = /\bvom\s*$/.test(before) && /^\s*(?:an\s)?(?:bis|auf unbestimmte)/.test(after);
         if (!range && !/\b(?:ab|zum|am|vom|mit|seit|ab dem|mit dem)\s*$/.test(before)) continue;
         if (/kundig|spatestens|bis zum\s*$|befristet|endet|ablauf|ausgezahlt|zugelassen|geboren am\s*$|vereinbarung vom\s*$|schreiben vom\s*$|rate/.test(before.slice(-46))) continue;
-        const verb = /wirksam|in kraft|beginn|startet|nimmt|tritt|eingestellt|angestellt|aufgenommen|zieht ein|bezieht|lauft|geschlossen|beschaftigt|uberlassen|gilt|dauer|zeit/;
+        if (isLeaving(s.fold, d.from, d.to)) continue;
+        const verb = /betreut|unterrichtet|vermietet|versichert|geliefert|ubernommen|zusammenarbeit|wirksam|in kraft|beginn|startet|nimmt|tritt|eingestellt|angestellt|aufgenommen|zieht ein|bezieht|lauft|geschlossen|beschaftigt|uberlassen|gilt|dauer|zeit/;
         if (!verb.test(after) && !verb.test(before)) continue;
         if (range && /heiz|jahrlich|kalender|zinsen|leistungszeit/.test(before)) continue;
         options.push({ value: d.value, points: range ? 3.4 : /wirksam|in kraft|dienste|aufgenommen|gruppe auf|\bein\b/.test(after) || /nimmt|tritt|lauft|beginn/.test(before) ? 3.1 : 2, words: wordsBetween(flow, s.from + d.from, s.from + d.to) });
@@ -1135,8 +1367,10 @@ const Insight = (() => {
       const ends = labelled(rows, /(?:vertrags|miet|versicherungs|ausbildungs)?-?(?:ende|ablauf)\b(?! der| des)|befristet bis(?: zum)?|end date|expires? on/g, readDates).map((o) => ({ ...o, points: 4 }));
       for (const s of sentences) for (const d of datesIn(s.fold)) {
         const before = s.fold.slice(Math.max(0, d.from - 50), d.from);
-        if (/(?:endet|ende|befristet|geschlossen|laufzeit|dauer|somit|zunachst|lauft|ends|until|expir)[^.]{0,40}(?:am|bis|zum|mit ablauf des|mit|on|until)\s*(?:zum\s|dem\s|den\s)?(?:einschlieslich\s)?$/.test(before) || (/bis (?:zum |einschlieslich )?$/.test(before) && begin && (s.fold.includes("beginn") || /\bvom\s[^,;]{6,24}$/.test(before.replace(/bis (?:zum |einschlieslich )?$/, "")))) || (/^\s*(?:vollstandig )?(?:zuruckgezahlt|zuruckzuzahlen|zu tilgen|getilgt|fallig)/.test(s.fold.slice(d.to)) && /darlehen|kredit/.test(kind))) ends.push({ value: d.value, points: 3.5, words: wordsBetween(flow, s.from + d.from, s.from + d.to) });
+        if (/(?:endet|ende|befristet|geschlossen|laufzeit|dauer|somit|zunachst|lauft|ends|until|expir)[^.]{0,40}(?:am|bis|zum|mit ablauf des|mit|on|until)\s*(?:zum\s|dem\s|den\s)?(?:einschlieslich\s)?$/.test(before) || (/bis (?:zum |einschlieslich )?$/.test(before) && begin && (s.fold.includes("beginn") || /\bvom\s[^,;]{6,24}$/.test(before.replace(/bis (?:zum |einschlieslich )?$/, "")))) || (/^\s*(?:vollstandig )?(?:zuruckgezahlt|zuruckzuzahlen|zu tilgen|getilgt|fallig)/.test(s.fold.slice(d.to)) && !/erste/.test(before) && /darlehen|kredit/.test(kind))) ends.push({ value: d.value, points: 3.5, words: wordsBetween(flow, s.from + d.from, s.from + d.to) });
       }
+      if (/darlehen|kredit/.test(kind)) for (const s of sentences) for (const d of datesIn(s.fold)) if (/letzte[^.;]{0,30}\bam\s*$/.test(s.fold.slice(Math.max(0, d.from - 50), d.from))) ends.push({ value: d.value, points: 3.8, words: wordsBetween(flow, s.from + d.from, s.from + d.to) });
+      for (const s of sentences) for (const d of datesIn(s.fold)) if (/vertrag|preis|laufzeit/.test(s.fold) && /\bbis (?:zum |einschlieslich )?$/.test(s.fold.slice(0, d.from)) && /^\s*(?:fest|gebunden|geschlossen|garantiert|befristet)\b/.test(s.fold.slice(d.to))) ends.push({ value: d.value, points: 3.4, words: wordsBetween(flow, s.from + d.from, s.from + d.to) });
       end = ends.sort((a, b) => b.points - a.points).find((e) => !begin || e.value > begin.value) || null;
 
       const terms = [];
@@ -1149,22 +1383,31 @@ const Insight = (() => {
         if (!/laufzeit|dauer|geschlossen|gilt fur|befristet|lauft|abgeschlossen|pachtzeit|mietzeit|feste zeit|vertragsperiode|vereinbart|term of|period of|fixed term/.test(s.fold) || /verzicht/.test(s.fold)) continue;
         for (const span of spansIn(s.fold)) {
           const before = s.fold.slice(Math.max(0, span.from - 60), span.from), after = s.fold.slice(span.to, span.to + 30);
-          if (span.days < 27 || span.vague || /weitere/.test(s.fold.slice(span.from, span.to)) || /frist(?!et)|erstmals|kundig|probezeit|verlanger|jeweils|innerhalb|spatestens|weitere|verspat|notice|extend/.test(before) || /^\s*(?:vor|zum|garantie|probezeit|notice)/.test(after)) continue;
+          if (span.days < 27 || span.vague || /weitere/.test(s.fold.slice(span.from, span.to)) || /frist(?!et)|erstmals|kundig|probezeit|verlanger|jeweils|innerhalb|spatestens|weitere|verspat|notice|extend|restlaufzeit|erfahrungsgemas|eingewohn|preisander|\bim voraus|\bbis$|\bbis\s$/.test(before) || /^\s*(?:vor|zum|garantie|probezeit|notice|im voraus)/.test(after)) continue;
           if (!/laufzeit|dauer|fur|geschlossen|befristet|auf|term|period|von|umfasst|zeit/.test(before)) continue;
           terms.push({ value: span.value, words: wordsBetween(flow, s.from + span.from, s.from + span.to), points: 4 - span.from / 400 });
         }
       }
-      const open = /unbestimmte (?:zeit|dauer)|unbefristet|(?:ohne|keine) (?:mindestlaufzeit|mindestvertragslaufzeit|feste (?:dauer|laufzeit))|indefinite|open-ended|until terminated/g;
+      const open = /unbestimmte (?:zeit|dauer)|unbefristet|nicht befristet|auf dauer (?:geschlossen|eingegangen|angelegt)|(?:ohne|keine) (?:mindestlaufzeit|mindestvertragslaufzeit|feste (?:dauer|laufzeit))|indefinite|open-ended|until terminated/g;
       for (const m of flow.fold.replace(/\n/g, " ").matchAll(open)) {
         const { from } = sentenceAt(flow, m.index);
         const before = flow.fold.slice(from, m.index).replace(/\n/g, " ");
-        const later = /verlanger|danach|anschliesend|im anschluss|weiter|fortgesetzt|unterbleibt|bleibt sie aus|kundigt|thereafter|dann/.test(before) && !/einzug|beginn|\bab\b/.test(before) || /^[^.]{0,30}(?:weiter|fort)/.test(flow.fold.slice(m.index + m[0].length).replace(/\n/g, " "));
+        const later = /nach ablauf|ab dann|verlanger|danach|anschliesend|im anschluss|weiter|fortgesetzt|unterbleibt|bleibt sie aus|kundigt|thereafter|dann/.test(before) && !/einzug|beginn|\bab\b/.test(before) || /^[^.]{0,30}(?:weiter|fort)/.test(flow.fold.slice(m.index + m[0].length).replace(/\n/g, " "));
         terms.push({ value: /mindest/.test(m[0]) ? "unbefristet, ohne Mindestlaufzeit" : "unbefristet", words: wordsBetween(flow, m.index, m.index + m[0].length), points: later ? 0.5 : 4.2 });
       }
       const rates = flow.fold.replace(/\n/g, " ").match(/(\d{1,3}) (?:gleichen? |gleichbleibenden? |monatlichen? )*(?:monats)?raten/);
       if (rates) terms.push({ value: `${rates[1]} Monatsraten`, words: wordsBetween(flow, rates.index, rates.index + rates[0].length), points: 3 });
       terms.sort((a, b) => b.points - a.points);
       term = terms.find((t) => t.points >= 1) || null;
+      // "1 Jahr" bei einem Vertrag über fünf Jahre: Passt die Dauer nicht zu Beginn und Ende, ist sie eine andere.
+      const months = term && term.value.match(/^(\d+) (Monat|Jahr)/);
+      if (months && begin && end && end.value > begin.value) {
+        const all = (Date.parse(end.value) - Date.parse(begin.value)) / 2.63e9, own = months[1] * (months[2] === "Jahr" ? 12 : 1);
+        if (Math.abs(all - own) > Math.max(2, own * 0.2)) term = null;
+      }
+      // "Mindestmietdauer sechs Monate" ist eine Untergrenze und soll auch so dastehen.
+      const plain = flow.fold.replace(/\n/g, " ");
+      if (term && /^\d+ /.test(term.value) && !end && [...plain.matchAll(/mindest(?:ens|\S*(?:dauer|zeit))/g)].some((m) => spansIn(plain.slice(m.index + m[0].length, m.index + m[0].length + 60)).slice(0, 1).some((x) => x.value === term.value))) term = { ...term, value: `mindestens ${term.value}` };
       if (term) fields.push(field("laufzeit", "Laufzeit", term.value, term.words, isClear(term.words, 60) && term.points >= 3, term.value));
       if (end) fields.push(field("ende", "Läuft bis", showDate(end.value), end.words, isClear(end.words, 60), end.value));
     }
@@ -1192,7 +1435,9 @@ const Insight = (() => {
         const around = before + after;
         if (span.vague || !/frist|vor (?:ablauf|ende|vertragsende|dem ende)|notice|vorher|vorlauf|davor|kundbar|zum /.test(`${before.slice(-45)}${after.slice(0, 45)}`)) continue;
         if (/^\s*(?:laufzeit|gebunden|geschlossen)/.test(after) || /verzicht/.test(before)) continue;
-        let points = 4 - notices.length * 0.2;
+        // "Die ersten drei Monate gelten als Probezeit. In dieser Zeit beträgt die Frist zwei Wochen."
+        const isTrial = /\b(?:in|wahrend) dieser (?:zeit|frist|phase)/.test(s.fold) && /probe/.test((sentences[sentences.indexOf(s) - 1] || s).fold);
+        let points = 4 - (isTrial ? 3 : 0) - notices.length * 0.2 - (span.days > 370 ? 3 : 0);
         if (/kundigungsfrist|frist von|frist betragt|notice/.test(before.slice(-60))) points += 1.5;
         if (/^\s*vor (?:ablauf|ende|vertragsende|dem ende)/.test(after) || /vorlauf von\s*$|^\W*danach\b/.test(before)) points += 1;
         if (weak.test(before.split(/;|, (?:oder|und|sonst)/).pop())) points -= 1.5;
@@ -1210,11 +1455,11 @@ const Insight = (() => {
     for (const n of labelled(rows, /kundigungsfrist|notice period/g, (text, folded) => spansIn(folded))) notices.push({ value: pretty(n.row.text.slice(0, 0)) || n.value, points: 4.5, words: n.words, short: true });
     notices.sort((a, b) => b.points - a.points || b.value.length - a.value.length);
     const monthly = flow.fold.replace(/\n/g, " ").match(/(?:monatlich|jederzeit|taglich) kundbar|mit monatsfrist/);
-    const none = sentences.find((s) => /ordentliche kundigung[^.]{0,80}ausgeschlossen|nicht ordentlich (?:gekundigt|kundbar)|keine ordentliche/.test(s.fold));
+    const none = sentences.find((s) => /ordentliche kundigung[^.]{0,80}(?:ausgeschlossen|nicht moglich)|nicht ordentlich (?:gekundigt|kundbar)|keine ordentliche/.test(s.fold));
     let notice = notices[0] && notices[0].points > 2 ? notices[0] : null;
     if (none && !notice) {
       const at = none.fold.search(/ordentlich/);
-      notice = { value: "Ordentliche Kündigung ausgeschlossen", points: 5, words: wordsBetween(flow, none.from + at, none.from + none.fold.search(/ausgeschlossen|kundbar|gekundigt|kundigung/) + 14) };
+      notice = { value: "Ordentliche Kündigung ausgeschlossen", points: 5, words: wordsBetween(flow, none.from + at, none.from + none.fold.search(/ausgeschlossen|moglich|kundbar|gekundigt|kundigung/) + 14) };
     }
     if (!notice && monthly) notice = { value: /jederzeit|taglich/.test(monthly[0]) ? "jederzeit" : "1 Monat", points: 3, words: wordsBetween(flow, monthly.index, monthly.index + monthly[0].length) };
     if (notice && notice.short) { const long = notices.find((n) => n.value.startsWith(notice.value) && n.value.length > notice.value.length && n.points > 2); if (long) notice = long; }
@@ -1222,6 +1467,13 @@ const Insight = (() => {
 
     // Verlängerung
     const renewal = sentences.map((s) => {
+      const yearly = s.fold.match(/(?:setzt sich|lauft|verlangert sich|gilt)[^.;]{0,40}von jahr zu jahr/);
+      if (yearly) return { value: "von Jahr zu Jahr", words: wordsBetween(flow, s.from + yearly.index + yearly[0].length - 16, s.from + yearly.index + yearly[0].length), sure: true };
+      const loose = s.fold.match(/(?:nach ablauf|danach|anschliesend|andernfalls|ohne kundigung|im anschluss|ab dann|wird [^.;]{0,20}nicht [^.;]{0,20}gekundigt)[^.;]{0,90}?(?:(auf unbestimmte (?:zeit|dauer)|unbefristete?)|(monatlicher? kundigungsfrist|monatsfrist|frist von (?:einem|1) monat|monat frist))/);
+      if (loose && /lauft|geht|wird|gilt|besteht|verlanger|fort|weiter|jederzeit/.test(loose[0]) && !/verlanger[^.;]{0,60}\bum\b/.test(s.fold)) {
+        const part = loose[1] || loose[2], at = loose.index + loose[0].lastIndexOf(part);
+        return { value: loose[1] ? "danach unbefristet" : "danach unbefristet, monatlich kündbar", words: wordsBetween(flow, s.from + at, s.from + at + part.length), sure: true };
+      }
       const steady = s.fold.match(/(?:verlanger|weiter|fort|lauft)[^.;]{0,90}?(von (?:quartal zu quartal|monat zu monat|jahr zu jahr|woche zu woche))|(?:weiter|lauft|verlanger)[^.;]{0,60}?(monatsweise|quartalsweise|jahrweise)/);
       if (steady) {
         const part = steady[1] || steady[2], at = steady.index + steady[0].lastIndexOf(part);
@@ -1236,6 +1488,11 @@ const Insight = (() => {
       const at = span ? m.index + span.from : s.fold.search(/unbestimmte (?:zeit|dauer)|unbefristet|ohne feste dauer|indefinite/);
       const to = span ? m.index + span.to : at + 15;
       return { value: span && !(forever && s.fold.search(/unbestimmte zeit|unbefristet/) < m.index + span.from) ? `um ${/jeweils|jedes mal|successive/.test(s.fold) ? "jeweils " : ""}${span.value}` : "danach unbefristet", words: wordsBetween(flow, s.from + at, s.from + to), sure: true };
+    }).find(Boolean) || sentences.map((s) => {
+      const m = s.fold.match(/(?:stillschweigende |automatische )?verlangerung (?:findet nicht statt|ist ausgeschlossen|erfolgt nicht)|(?:keine|ohne) (?:automatische|stillschweigende) verlangerung|verlangert sich nicht|no automatic renewal|(?:shall|does|will) not (?:automatically )?renew/);
+      if (m) return { value: "keine automatische Verlängerung", words: wordsBetween(flow, s.from + m.index, s.from + m.index + m[0].length), sure: true };
+      const again = s.fold.match(/(?:verlangerung|erneute bestellung|weiterfuhrung)[^.;]{0,40}(?:bedarf|nur (?:durch|mit|nach))[^.;]{0,50}(?:vereinbarung|beschluss|zustimmung|vertrag)/);
+      return again ? { value: "nur mit neuer Vereinbarung", words: wordsBetween(flow, s.from + again.index, s.from + again.index + again[0].length), sure: true } : null;
     }).find(Boolean);
     if (renewal && !isSale) fields.push(field("verlaengerung", "Verlängert sich", renewal.value, renewal.words, isClear(renewal.words, 60), renewal.value));
 
@@ -1326,7 +1583,7 @@ const Insight = (() => {
         if (group) group.push(v); else groups.push([v]);
       }
       const rate = (g) => g.length + (g.some((v) => v.sure) ? 1.2 : 0) + Math.max(...g.map((v) => v.clear)) / 200 +
-        (key === "haendler" ? 0.8 - 1.6 * Math.min(1, ...g.map((v) => (v.boxes[0] ? v.boxes[0].y : 1))) : 0);
+        (key === "mwst" ? 0.9 * Math.max(...g.map((v) => v.boxes.length)) : 0) + (key === "haendler" ? 0.8 - 1.6 * Math.min(1, ...g.map((v) => (v.boxes[0] ? v.boxes[0].y : 1))) : 0);
       groups.sort((a, b) => rate(b) - rate(a));
       const [group] = groups;
       const best = group.find((v) => v.sure) || group[0];

@@ -5,6 +5,8 @@ Hier liegt, was für Messungen und Training von Flauve nötig ist. Fotos, Testda
 | Ordner | Inhalt |
 | --- | --- |
 | `bedienung/test.js` | Bedientest im Browser, etwa eine Minute. Malt seine Testseiten selbst. |
+| `bedienung/gesichertes/` | Bedientests für den verschlüsselten Bereich. Brauchen eigene Beispielfotos. |
+| `messen/angaben.js` | Vergleicht die herausgezogenen Angaben mit der Wahrheit. |
 | `messen/` | Misst, wie oft das Blatt richtig gefunden wird (`m.py`), wie viele Fehler auf „Fertig“ stehen (`fertig.py`) und ob der Rand sauber geschnitten ist (`trim.py`). |
 | `training/` | Erzeugt Übungsbilder, trainiert die beiden Modelle und schreibt sie als `weights.js` und `weights_edge.js` heraus. |
 | `protokoll.md` | Was probiert wurde, was half und was verworfen wurde. |
@@ -15,6 +17,12 @@ Hier liegt, was für Messungen und Training von Flauve nötig ist. Fotos, Testda
     node pruefung/bedienung/test.js ../site    # prüft einen anderen Bau
 
 Braucht Node und Playwright mit Chromium. Geprüft werden Einlesen, Tischrand, Zuschneiden, PDF, Texterkennung, kopfstehende, quere und unlesbare Seiten sowie der Neustart ohne Internet. Safari und ein echtes iPad ersetzt der Test nicht.
+
+Die Tests für „Gesichertes“ laufen einzeln, mit einem Ordner voller Dokumentfotos (`d002_foto1.jpg` und so weiter):
+
+    node pruefung/bedienung/gesichertes/t1.js ../site ../fotos
+
+Geprüft werden Code, Ersatzschlüssel, Wartezeit, Sperren, zwei Fenster, voller Speicher, Verschieben und dass nichts unverschlüsselt liegen bleibt.
 
 ## Messen
 
