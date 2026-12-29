@@ -2412,6 +2412,167 @@ function createVisionCore() {
     return hasStrip(first, second) || hasStrip(second, first);
   }
 
+  /* ---------- 1.4c Zweiter Blick für kleine Blätter (thorough) ---------- */
+
+  /** Entfärbte Fassung: Ein kräftig roter Tisch sieht für das Modell sonst selbst wie ein Blatt aus. */
+  function withoutColor(rgba) {
+    const gray = new Uint8ClampedArray(rgba.length);
+    for (let i = 0; i < rgba.length; i += 4) {
+      gray[i] = gray[i + 1] = gray[i + 2] = (rgba[i] * 77 + rgba[i + 1] * 150 + rgba[i + 2] * 29) >> 8;
+      gray[i + 3] = 255;
+    }
+    return gray;
+  }
+
+  /** Nur das Blattmodell, ohne Kantensuche: ein ungefährer Rahmen in Bildanteilen, dafür fünfmal so schnell. */
+  function glance(rgba, width, height) {
+    const { maps, area } = inspectPhoto(rgba, width, height);
+    const found = locateSheets({ ...maps, pixelWidth: area.w * width, pixelHeight: area.h * height });
+    if (!found) return null;
+    const place = (page) => page.quad.map((p) => ({
+      x: area.x + ((p.x + 0.5) / maps.size) * area.w, y: area.y + ((p.y + 0.5) / maps.size) * area.h
+    }));
+    const frames = found.pages.concat(found.otherwise).map(place);
+    return { frame: frames[0], frames, outlines: () => found.outlineSheets().slice(0, 4).map(place) };
+  }
+
+  const TILES = [[0.5, 3], [0.3, 5]]; // Kantenlänge der Kacheln in Bildanteilen und Anzahl je Richtung, große zuerst
+
+  /**
+   * Sehr kleine Zettel gehen im Überblick unter. Das Modell sieht sich das Foto deshalb in überlappenden
+   * Kacheln an und meldet Flächen, die ganz in einer Kachel liegen, die deutlichste zuerst.
+   */
+  function searchTiles(rgba, width, height, side, count) {
+    const hits = [];
+    for (let n = 0; n < count * count; n++) {
+      const area = { x: ((n % count) * (1 - side)) / (count - 1), y: (Math.floor(n / count) * (1 - side)) / (count - 1), w: side, h: side };
+      const { size, sheet } = runModel(rgba, width, height, area, [0]);
+      const { labels, regions } = findRegions(sheet, size);
+      for (const region of regions.slice(0, 2)) {
+        if (region.area < size * size * 0.02 || region.certainty < 0.75) continue;
+        const mask = labels.map((label) => (label === region.id ? 1 : 0));
+        let inner = true;
+        for (let i = 0; i < size && inner; i++) inner = !(mask[i] || mask[(size - 1) * size + i] || mask[i * size] || mask[i * size + size - 1]);
+        const quad = inner && encloseWithQuad(mask, size);
+        if (!quad) continue;
+        // Ein Blatt füllt sein Viereck aus. Muster und Schatten tun das nicht.
+        const solid = region.area / Math.max(1, Math.abs(polygonArea(quad)));
+        if (solid < 0.8) continue;
+        const frame = quad.map((p) => ({ x: area.x + ((p.x + 0.5) / size) * side, y: area.y + ((p.y + 0.5) / size) * side }));
+        const known = hits.find((hit) => sharedArea(hit.frame, frame) > 0.6);
+        if (known) known.votes += region.certainty * solid;
+        else hits.push({ frame, votes: region.certainty * solid });
+      }
+    }
+    return hits.sort((a, b) => b.votes - a.votes);
+  }
+
+  /** Volle Erkennung auf einem Ausschnitt um den Rahmen. Ergebnis in Bildanteilen des ganzen Fotos, null ohne Blatt. */
+  function detectAround(rgba, width, height, frame, margin) {
+    const xs = frame.map((p) => p.x * width), ys = frame.map((p) => p.y * height);
+    const extra = margin * Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+    const x0 = Math.floor(clamp(Math.min(...xs) - extra, 0, width)), x1 = Math.ceil(clamp(Math.max(...xs) + extra, 0, width));
+    const y0 = Math.floor(clamp(Math.min(...ys) - extra, 0, height)), y1 = Math.ceil(clamp(Math.max(...ys) + extra, 0, height));
+    const w = x1 - x0, h = y1 - y0;
+    if (w < 60 || h < 60) return null;
+    const part = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) part.set(rgba.subarray(((y + y0) * width + x0) * 4, ((y + y0) * width + x1) * 4), y * w * 4);
+    const result = detectDocument(part, w, h, false, true);
+    const place = (corners) => corners.map((p) => ({ x: (p.x * w + x0) / width, y: (p.y * h + y0) / height }));
+    const corners = frameOf(result);
+    return corners && { corners: place(corners), found: result.found, confidence: result.confidence,
+      suggestions: result.found ? (result.suggestions[0] || []).map(place) : [] };
+  }
+
+  /** Der Rahmen eines Ergebnisses, auch wenn das Foto aus Unsicherheit ungeschnitten blieb. */
+  function frameOf(result) {
+    return result.found ? result.corners : (result.suggestions[0] && result.suggestions[0][0]) || null;
+  }
+
+  const WHOLE = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }];
+  const DOUBT = 0.6; // höchste Sicherheit bei Widerspruch: Die Seite steht dann auf „Bitte prüfen“
+
+  /**
+   * Gründliche Erkennung (thorough) für Bons, Rechnungen und Verträge. Zuerst läuft die normale Erkennung.
+   * Dann sieht das Blattmodell eine entfärbte Fassung an:
+   *  - Kommt ungefähr derselbe Rahmen heraus, bleibt das Ergebnis unverändert. So ist es bei fast allen
+   *    großen Blättern, und es kostet nur ein Fünftel mehr Zeit.
+   *  - Sonst folgt eine volle Erkennung auf dem Ausschnitt um den neuen Rahmen. Bleibt auch sie unsicher,
+   *    suchen Kacheln nach sehr kleinen Zetteln.
+   * Ersetzt wird der erste Rahmen nur durch einen deutlich sichereren. Er bleibt als Vorschlag erhalten.
+   * check: "same" = beide Blicke einig, "replaced" = zweiter Blick gewinnt, "doubt" = Widerspruch, bitte prüfen.
+   */
+  function detectThoroughly(rgba, width, height, spread) {
+    const first = detectDocument(rgba, width, height, spread);
+    const own = frameOf(first);
+    // Doppelseiten und mehrere einzeln gefundene Blätter bleiben, wie sie sind.
+    if (first.pages.length > 1 || (first.sheets && first.sheets.length > 1)) return { ...first, check: "same" };
+
+    const gray = withoutColor(rgba);
+    const size = (corners) => Math.abs(polygonArea(corners));
+    const quick = glance(gray, width, height);
+    const agree = own && quick ? Math.max(...quick.frames.map((frame) => sharedArea(own, frame))) : 0;
+    const isWhole = !own || size(own) > 0.9;
+    const unsure = !first.found || first.confidence < 0.7;
+
+    const isStrong = (look) => Boolean(look && look.found && look.confidence >= 0.9 && size(look.corners) < 0.35);
+    let other = null;
+    if (agree >= 0.85) {
+      // Einig. Ein kleines Blatt bekommt trotzdem einen Blick aus der Nähe, sofern es nicht ganz sicher ist.
+      if (size(own) < 0.2 && first.confidence < 0.9) {
+        other = detectAround(gray, width, height, own, 0.3);
+        if (!other) return { ...first, check: "same" };
+        if (sharedArea(other.corners, own) > 0.9) {
+          // Auch aus der Nähe derselbe Rahmen: Dann ist er sicherer, als der erste Blick meinte.
+          if (!isStrong(other) || !unsure) return { ...first, check: "same" };
+          return { corners: other.corners, pages: [other.corners], suggestions: [other.suggestions], confidence: other.confidence, found: true, reason: "", check: "same" };
+        }
+      } else if (!(isWhole && unsure)) return { ...first, check: "same" };
+    } else if (quick) {
+      other = detectAround(gray, width, height, quick.frame, 0.3);
+      // Liegen daneben noch andere Zettel, die die erste Erkennung übersehen hat? Dann bekommt jeder seinen Rahmen.
+      const sheets = isStrong(other) && (isWhole || !first.found) ? [other.corners] : [];
+      for (const frame of sheets.length ? quick.outlines() : []) {
+        if (sharedArea(frame, other.corners) > 0.1) continue;
+        const look = detectAround(gray, width, height, frame, 0.3);
+        if (isStrong(look) && sheets.every((known) => sharedArea(known, look.corners) < 0.5)) sheets.push(look.corners);
+      }
+      if (sheets.length > 1) {
+        const spanOf = (key) => { const list = sheets.map((corners) => centerOf(corners)[key]); return Math.max(...list) - Math.min(...list); };
+        const key = spanOf("x") * width > spanOf("y") * height ? "x" : "y";
+        sheets.sort((a, b) => centerOf(a)[key] - centerOf(b)[key]);
+        return { corners: WHOLE, pages: [WHOLE], suggestions: [sheets.slice(0, 1)], sheets, confidence: 0.39, found: false, reason: "several", check: "replaced" };
+      }
+    }
+    if (!isStrong(other) && (isWhole || unsure || size(own) > 0.35)) {
+      for (const [side, count] of TILES) {
+        const hits = searchTiles(gray, width, height, side, count).slice(0, 1);
+        const seen = hits.map((hit) => detectAround(gray, width, height, hit.frame, 0.3)).filter(isStrong)
+          .sort((a, b) => b.confidence - a.confidence);
+        if (seen.length) { other = seen[0]; break; }
+      }
+    }
+    if (!other) return { ...first, check: agree >= 0.85 ? "same" : "doubt" };
+
+    const small = isStrong(other) && (!own || size(other.corners) < 0.5 * size(own));
+    const better = other.found && size(other.corners) < 0.9 && other.confidence > (first.found ? first.confidence : 0.4) + 0.1;
+    const replaced = small || better;
+    // Der jeweils andere Rahmen und dessen Vorschläge stehen zur Auswahl.
+    const chosen = replaced ? other.corners : own;
+    const list = [];
+    const offered = replaced ? [own, ...other.suggestions] : [...(first.found ? first.suggestions[0] || [] : own ? [own] : []), other.corners, ...other.suggestions];
+    for (const corners of offered) {
+      if (corners && (!(replaced || first.found) || sharedArea(corners, chosen) <= 0.92) && list.every((known) => sharedArea(known, corners) <= 0.92)) list.push(corners);
+    }
+    if (replaced) {
+      // Hielt der erste Blick das ganze Foto für das Blatt, hat er schlicht nichts gefunden. Alles andere ist ein Widerspruch.
+      const confidence = small && isWhole ? other.confidence : Math.min(other.confidence, DOUBT);
+      return { corners: chosen, pages: [chosen], suggestions: [list.slice(0, 3)], confidence, found: true, reason: "", check: "replaced" };
+    }
+    const doubtful = agree < 0.75 || size(own) < 0.2;
+    return { ...first, suggestions: [list.slice(0, 3)], confidence: doubtful ? Math.min(first.confidence, DOUBT) : first.confidence, check: doubtful ? "doubt" : "same" };
+  }
+
   /** Wahrscheinlichkeit, dass der Zuschnitt stimmt; an von Hand geprüften Fotos eingestellt. */
   function estimateConfidence(features, weights = CONFIDENCE_WEIGHTS) {
     let sum = 0;
@@ -3568,6 +3729,116 @@ function createVisionCore() {
     }
   }
 
+  /**
+   * Zurückhaltender Lichtausgleich für Bons, Rechnungen und Verträge (Modus "gentle"), eine Weiterentwicklung
+   * von flattenLighting(..., gentle = true). Es wird nur mit einem weich verlaufenden Helligkeitsfaktor
+   * multipliziert, für alle drei Farbkanäle gleich: Nichts kommt hinzu, nichts verschwindet, Farben bleiben Farben.
+   *  - Als Papier zählt nur, was die Farbe des Papiers hat. Stempel, Logos und Farbflächen verstellen die Schätzung nicht.
+   *  - Schatten werden zu gut zwei Dritteln ausgeglichen, Glanzstellen höchstens um ein Fünftel abgedunkelt.
+   *  - Auf dunklen Vorlagen (helle Schrift auf dunklem Grund) wird fast nichts geändert, dort gäbe es Flecken und Höfe.
+   *  - Zum Weiß hin läuft der Faktor gegen 1, deshalb brennt nichts aus.
+   */
+  function evenLighting(rgba, width, height) {
+    const KNEE = 226;
+    const cell = Math.max(4, Math.round(Math.min(width, height) / 80));
+    const columns = Math.max(2, Math.ceil(width / cell)), rows = Math.max(2, Math.ceil(height / cell)), count = columns * rows;
+    const level = new Float32Array(count), color = new Float32Array(count * 3);
+    const step = Math.max(1, Math.floor(cell / 14)), histogram = new Uint16Array(128);
+    let lightInk = 0, darkInk = 0;
+    for (let k = 0; k < count; k++) {
+      const x0 = Math.min(width - 1, (k % columns) * cell), y0 = Math.min(height - 1, Math.floor(k / columns) * cell);
+      const x1 = Math.min(width, x0 + cell), y1 = Math.min(height, y0 + cell);
+      histogram.fill(0);
+      let n = 0;
+      for (let y = y0; y < y1; y += step) {
+        for (let x = x0; x < x1; x += step, n++) {
+          const i = (y * width + x) * 4;
+          histogram[(rgba[i] * 77 + rgba[i + 1] * 150 + rgba[i + 2] * 29) >> 9]++;
+        }
+      }
+      const reach = (share) => {
+        let v = 0, below = histogram[0];
+        while (v < 127 && below <= n * share) below += histogram[++v];
+        return v * 2 + 1;
+      };
+      // Die Mitte der Verteilung ist der Grund. Was weicht stärker davon ab: Dunkles (Schrift) oder Helles?
+      const low = reach(0.05), middle = reach(0.5), high = reach(0.95), base = reach(0.55);
+      darkInk += Math.max(0, middle - low - 6) / (middle + 20);
+      lightInk += Math.max(0, high - middle - 6) / (middle + 20);
+      let sr = 0, sg = 0, sb = 0, m = 0;
+      for (let y = y0; y < y1; y += step) {
+        for (let x = x0; x < x1; x += step) {
+          const i = (y * width + x) * 4;
+          if (((rgba[i] * 77 + rgba[i + 1] * 150 + rgba[i + 2] * 29) >> 9) * 2 + 1 < base) continue;
+          sr += rgba[i]; sg += rgba[i + 1]; sb += rgba[i + 2]; m++;
+        }
+      }
+      level[k] = Math.max(8, (sr * 77 + sg * 150 + sb * 29) / (256 * m));
+      color[k * 3] = sr / m / level[k]; color[k * 3 + 1] = sg / m / level[k]; color[k * 3 + 2] = sb / m / level[k];
+    }
+    const sorted = Float32Array.from(level).sort();
+    const bright = sorted[Math.floor(count * 0.8)];
+    const tint = [0, 1, 2].map((c) => median(Array.from(level.keys()).filter((k) => level[k] > bright * 0.7).map((k) => color[k * 3 + c])));
+
+    // Gewicht je Zelle: Ist das der Papiergrund? Ein Schatten ändert die Farbe kaum, eine Farbfläche schon.
+    const trust = new Float32Array(count), value = new Float32Array(count);
+    let paper = 0;
+    for (let k = 0; k < count; k++) {
+      const c = k % columns, r = Math.floor(k / columns);
+      let around = 0;
+      for (let y = Math.max(0, r - 3); y <= Math.min(rows - 1, r + 3); y++) {
+        for (let x = Math.max(0, c - 3); x <= Math.min(columns - 1, c + 3); x++) around = Math.max(around, level[y * columns + x]);
+      }
+      const away = Math.abs(color[k * 3] - tint[0]) + Math.abs(color[k * 3 + 1] - tint[1]) + Math.abs(color[k * 3 + 2] - tint[2]);
+      const dark = clamp((level[k] / around - 0.3) / 0.2, 0, 1);
+      trust[k] = Math.max(1e-4, Math.exp(-((away / 0.16) ** 2)) * dark * clamp((level[k] / bright - 0.12) / 0.15, 0, 1));
+      value[k] = Math.log(level[k]);
+      if (trust[k] > 0.5) paper++;
+    }
+    /** Mittel der Nachbarn, gewichtet nach Papier. Liefert auch, wie viel Papier in der Nähe war. */
+    const spread = (sigma) => {
+      const support = Float32Array.from(trust), sum = support.map((t, k) => t * value[k]);
+      return [gaussianBlur(sum, columns, rows, sigma), gaussianBlur(support, columns, rows, sigma)];
+    };
+    const [near, nearTrust] = spread(0.8), [far, farTrust] = spread(6);
+
+    // Wie sicher ist das helles Papier mit dunkler Schrift? 0 = Bild unverändert lassen.
+    const light = lightInk / Math.max(1e-6, lightInk + darkInk);
+    const isPaper = clamp((0.62 - light) / 0.22, 0, 1) * clamp((paper / count - 0.25) / 0.25, 0, 1) * clamp((bright - 25) / 40, 0, 1);
+    // Bezug ist das gut beleuchtete Papier. Ein insgesamt zu dunkles Foto wird maßvoll heller.
+    const usual = Math.log(bright), lift = Math.log(clamp(222 / bright, 1, 2.2)) * 0.6;
+    const factors = new Float32Array(count);
+    for (let k = 0; k < count; k++) {
+      const share = nearTrust[k] / (nearTrust[k] + 0.12);
+      const local = share * (near[k] / Math.max(1e-6, nearTrust[k])) + (1 - share) * (far[k] / Math.max(1e-6, farTrust[k]));
+      const missing = usual - local;
+      factors[k] = Math.exp(isPaper * (lift + clamp(missing > 0 ? missing * 0.72 : missing * 0.5, -0.25, 0.85)));
+    }
+    // Leicht glätten und zwischen den Zellmitten verlaufen lassen, sonst sieht man das Raster.
+    const smooth = gaussianBlur(factors, columns, rows, 0.6);
+    const line = new Float32Array(columns);
+    for (let y = 0; y < height; y++) {
+      const gy = clamp((y + 0.5) / cell - 0.5, 0, rows - 1), r0 = Math.floor(gy), r1 = Math.min(rows - 1, r0 + 1), fy = gy - r0;
+      for (let c = 0; c < columns; c++) line[c] = smooth[r0 * columns + c] * (1 - fy) + smooth[r1 * columns + c] * fy;
+      let i = y * width * 4;
+      for (let x = 0; x < width; x++, i += 4) {
+        let gx = (x + 0.5) / cell - 0.5;
+        if (gx < 0) gx = 0; else if (gx > columns - 1) gx = columns - 1;
+        const c0 = gx | 0, c1 = c0 < columns - 1 ? c0 + 1 : c0;
+        const factor = line[c0] + (line[c1] - line[c0]) * (gx - c0);
+        const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+        // Oberhalb von KNEE läuft die Aufhellung weich aus: 255 bleibt 255, alles darunter bleibt darunter.
+        let f = factor;
+        const top = r > g ? (r > b ? r : b) : g > b ? g : b;
+        if (factor > 1 && top * factor > KNEE) {
+          const reach = (255 * factor - KNEE) / (255 - KNEE), part = (top * factor - KNEE) / (255 * factor - KNEE);
+          f = (KNEE + ((255 - KNEE) * reach * part) / (1 + (reach - 1) * part)) / top;
+        }
+        rgba[i] = r * f; rgba[i + 1] = g * f; rgba[i + 2] = b * f;
+      }
+    }
+  }
+
   /** Tonwertkurve aus Schwarzpunkt, Weißpunkt und den beiden Reglern (-100 bis 100). */
   function buildToneCurve(black, white, brightness, contrast) {
     const curve = new Uint8ClampedArray(256);
@@ -3739,7 +4010,7 @@ function createVisionCore() {
     return { size, views };
   }
 
-  /** Wendet einen der vier Modi samt Reglern direkt auf die Pixel an. */
+  /** Wendet einen der fünf Modi samt Reglern direkt auf die Pixel an. */
   function applyLook(rgba, width, height, look) {
     const { mode, brightness, contrast, soften = true } = look;
     if (mode === "text") {
@@ -3751,8 +4022,9 @@ function createVisionCore() {
       adaptiveThreshold(rgba, width, height, brightness, contrast);
       return;
     }
-    if (mode === "original") {
-      if (soften) flattenLighting(rgba, width, height, true, true);
+    if (mode === "original" || mode === "gentle") {
+      if (soften && mode === "gentle") evenLighting(rgba, width, height);
+      else if (soften) flattenLighting(rgba, width, height, true, true);
       if (brightness === 0 && contrast === 0) return;
       const curve = buildToneCurve(0, 255, brightness, contrast);
       for (let i = 0; i < rgba.length; i += 4) {
@@ -4178,13 +4450,13 @@ function createVisionCore() {
     ping() {
       return { ok: true };
     },
-    detect({ pixels, width, height, spread }) {
-      return detectDocument(new Uint8ClampedArray(pixels), width, height, Boolean(spread));
+    detect({ pixels, width, height, spread, thorough }) {
+      return (thorough ? detectThoroughly : detectDocument)(new Uint8ClampedArray(pixels), width, height, Boolean(spread));
     },
     /** Erkennung plus entzerrte, noch ungefilterte Vorschau für jede gefundene Seite. */
-    scan({ pixels, width, height, spread, dpi, flatten }) {
+    scan({ pixels, width, height, spread, dpi, flatten, thorough }) {
       const source = new Uint8ClampedArray(pixels);
-      const detection = detectDocument(source, width, height, spread);
+      const detection = (thorough ? detectThoroughly : detectDocument)(source, width, height, spread);
       const proofs = detection.pages.map((corners) => {
         const bend = flatten && detection.found ? estimateBend(source, width, height, corners) : null;
         const kind = detection.found ? guessKind(source, width, height, corners) : "";
@@ -4237,8 +4509,8 @@ function createVisionCore() {
       applyLook(image, plan.width, plan.height, look);
       return { plan, bent: Boolean(bend), pixels: image.buffer };
     },
-    editorDetect({ spread }) {
-      return editorSource ? detectDocument(editorSource.pixels, editorSource.width, editorSource.height, spread) : null;
+    editorDetect({ spread, thorough }) {
+      return editorSource ? (thorough ? detectThoroughly : detectDocument)(editorSource.pixels, editorSource.width, editorSource.height, spread) : null;
     },
     measure({ pixels, width, height, corners }) {
       return describeSize(new Uint8ClampedArray(pixels), width, height, corners, estimateAspect(corners, width, height));

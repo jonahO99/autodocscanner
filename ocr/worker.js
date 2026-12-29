@@ -205,10 +205,14 @@ function countLetters(tsv) {
   return { letters, good };
 }
 
-async function recognize({ image, languages }) {
+/**
+ * words: true liefert dazu jedes Wort mit Lage und Sicherheit, für die Auswertung wichtiger Dokumente.
+ * segmentation: Seitenaufteilung von Tesseract. 3 = selbst erkennen, 4 = eine Spalte, 6 = ein Block.
+ */
+async function recognize({ image, languages, words = false, segmentation = 3 }) {
   const tesseract = await prepare(languages);
   tesseract.FS.writeFile("/input", new Uint8Array(image));
-  api.SetVariable("tessedit_pageseg_mode", "3");
+  api.SetVariable("tessedit_pageseg_mode", String(segmentation));
   api.SetVariable("user_defined_dpi", "300");
   if (api.SetImageFile(1, 0) === 1) throw new Error("IMAGE_FAILED");
   api.Recognize(null);
@@ -216,6 +220,12 @@ async function recognize({ image, languages }) {
   const sideways = isSideways(tsv);
   const { letters, good } = countLetters(tsv);
   const result = { text: buildParagraphs(tsv), confidence: sideways ? 0 : api.MeanTextConf(), letters, good: sideways ? 0 : good };
+  if (words) {
+    result.words = parseWords(tsv).map((word) => ({
+      text: word.text, sure: word.confidence, x: word.left, y: word.top, w: word.width, h: word.height,
+      line: `${word.block}/${word.paragraph}/${word.line}`
+    }));
+  }
   tesseract.FS.unlink("/input");
   return result;
 }
