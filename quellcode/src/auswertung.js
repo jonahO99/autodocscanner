@@ -2047,5 +2047,79 @@ const Insight = (() => {
     return hit ? hit[1] : "";
   }
 
-  return { read, analyse, sensitive, buildRows, buildFlow, sentencesOf, fold, letters, totalOptions, senderOptions, numberOptions, partyOptions, KINDS };
+  /* ---------- Namensvorschläge für normale Scans ---------- */
+
+  /** Zeilen, die nie ein guter Name sind: Anrede, Anschrift, Vordruck, Kopfzeile. */
+  const NO_TITLE = /^(?:sehr geehrte|liebe[rs]?\b|guten tag|hallo\b|dear\b|mit freundlichen|name\b|datum\b|klasse\s*:|seite\s*\d|tel\b|telefon|fax\b|e-?mail|www\.|an (?:die|den|das|alle)\b|herrn?\b|frau\b|familie\b|kapitel \d+$|kontakt\b)/;
+
+  /** Die auffälligste Überschrift der ersten Seite, oder "", wenn keine heraussticht. */
+  function headline(rows, pages, flow) {
+    const { width, height } = pages[0];
+    const own = rows.filter((row) => row.page === 0);
+    const size = (c) => middleOf(c.words.map((w) => w.h));
+    const sizes = own.flatMap((row) => row.words.map((w) => w.h));
+    const usual = middleOf(sizes);
+    const cells = own.flatMap((row) => cellsOf(row).map((c) => ({ c, row, h: size(c), y: row.y / height })));
+    const isGood = ({ c }) => letters(c.text).length >= 4 && c.text.length <= 90 && isClear(c.words, 60) && !/^[^\p{L}\d]*\p{Ll}/u.test(c.text) && !NO_TITLE.test(c.fold.trim()) && !isStreet(c.text) && !POSTCODE.test(c.fold) &&
+      letters(c.text).length >= c.text.replace(/\s/g, "").length * 0.6;
+    // Im Brief ist es der Betreff: die Zeile über der Anrede, unter der Anschrift.
+    const at = own.findIndex((row) => /^\W*(?:sehr geehrte|liebe[rs]?\s|guten tag|hallo\b|dear\s)/.test(row.fold));
+    if (at > 0 && own[at].y < height * 0.65) {
+      for (let i = at - 1; i >= Math.max(0, at - 3); i--) {
+        const found = cells.find((x) => x.row === own[i]);
+        if (found && isGood(found) && !/^[^,]{2,40},\s*(?:den\s)?\d{1,2}\.?\s?(?:\d{1,2}\.|\p{L}+)\s?\d{2,4}\s*$/u.test(found.c.text)) return found.c.text;
+      }
+    }
+    const top = cells.filter((x) => x.y < 0.6 && isGood(x));
+    if (!top.length) return "";
+    const best = top.reduce((a, b) => (b.h > a.h * 1.1 ? b : a));
+    // Nur Fließtext, dann lieber kein Vorschlag. Eine lange Zeile muss deutlicher herausstechen.
+    if (best.h < usual * (best.c.text.length > 55 ? 1.45 : 1.22)) return "";
+    // Eine Überschrift über zwei Zeilen gehört zusammen. Ohne Unterlängen ist eine Zeile bis zu einem Drittel niedriger.
+    const isPart = (x) => /\b(?:und|oder|der|die|das|des|den|dem|ein|eine|einer|eines|zu|zum|zur|fur|von|vom|mit|am|an|auf|im|in|uber|of|for|the|to)$/.test(x.c.fold.trim());
+    const join = (a, b) => a && b && b.row.y - a.row.y > 0 && b.row.y - a.row.y < Math.max(a.h, b.h) * 2.6 && Math.min(a.h, b.h) > usual * 1.15 &&
+      Math.min(a.h, b.h) > Math.max(a.h, b.h) * (isPart(a) ? 0.5 : 0.68) && a.c.text.length + b.c.text.length < 75;
+    const after = top.find((x) => join(best, x));
+    if (after) return `${best.c.text} ${after.c.text}`;
+    const before = top.filter((x) => join(x, best) && isPart(x)).slice(-1)[0];
+    return before ? `${before.c.text} ${best.c.text}` : best.c.text;
+  }
+
+  const KIND_WORD = { bon: "Kassenbon", rechnung: "Rechnung", vertrag: "Vertrag" };
+
+  /** Bis zu drei Namen für das PDF, der treffendste zuerst. Findet sich nichts Brauchbares, bleibt die Liste leer. */
+  function names(source, options = {}) {
+    const { art, artSure, fields } = read(source, options);
+    const pages = source.map((page, number) => ({ ...page, words: page.words.map((word) => ({ ...word, page: number })) }));
+    const rows = buildRows(pages);
+    if (!rows.length) return [];
+    const get = (key) => { const f = fields.find((x) => x.key === key); return f && f.clear >= 45 ? pretty(f.text) : ""; };
+    const title = titleCase(pretty(headline(rows, pages, buildFlow(pages))));
+    const date = get("datum");
+    const list = [];
+    const add = (...parts) => { if (parts.every(Boolean)) list.push(parts.join(", ")); };
+    if (artSure && art !== "anderes") {
+      const found = get({ bon: "haendler", rechnung: "absender", vertrag: "partei1" }[art]);
+      // Satzreste sind kein Name: klein geschrieben ohne Firmenform oder mit einer Klammer, die nie aufging.
+      const isScrap = (/^[^\p{L}]*\p{Ll}/u.test(found) && !COMPANY.test(fold(found))) || /^[^(]*\)/.test(found);
+      const who = isScrap ? "" : /„[^“"]*$/.test(found) ? `${found}“` : found;
+      const what = art === "vertrag" ? get("titel") || "Vertrag" : KIND_WORD[art];
+      add(`${what} ${art === "vertrag" ? "" : who}`.trim(), ...(art === "vertrag" && who ? [who] : []), ...(date ? [date] : []));
+      if (who) add(who, ...(date ? [date] : []));
+      if (art === "rechnung" && get("nummer")) add(`Rechnung ${get("nummer")}`);
+      if (art === "vertrag") add(what);
+    } else {
+      if (title && date && !title.includes(date)) add(title, date);
+      if (title) add(title);
+    }
+    const seen = new Set();
+    return list.map((name) => name.replace(/:\s+/g, ", ").replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, " ").slice(0, 80).trim()).filter((name) => {
+      const key = letters(name);
+      if (key.length < 4 || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).slice(0, 3);
+  }
+
+  return { read, analyse, names, sensitive, buildRows, buildFlow, sentencesOf, fold, letters, totalOptions, senderOptions, numberOptions, partyOptions, KINDS };
 })();

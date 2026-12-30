@@ -1363,6 +1363,7 @@ const Store = (() => {
     const known = findFolder(outer, name);
     if (known) return known;
     writeFolders([...allFolders(), within(outer, name)]);
+    tellOthers();
     return within(outer, name);
   }
 
@@ -1373,8 +1374,9 @@ const Store = (() => {
     filed++;
     for (const [entry, folder] of changes) entry.folder = folder;
     const list = [...changes.keys()].filter((entry) => !entry.vault);
-    if (!Store.isAvailable() || !list.length) return Promise.resolve();
-    filing = filing.then(() => saver.flush()).then(() => Store.putFolders(list.map((entry) => [entry.id, entry.folder]))).catch((error) => {
+    if (!Store.isAvailable()) return Promise.resolve();
+    if (!list.length) { tellOthers(); return Promise.resolve(); }
+    filing = filing.then(() => saver.flush()).then(() => Store.putFolders(list.map((entry) => [entry.id, entry.folder]))).then(tellOthers, (error) => {
       console.error(error);
       showToast("Die Änderung ließ sich nicht speichern.");
     }).then(() => { for (const entry of list) if (entry.pages) saver.schedule(entry); });
@@ -1421,12 +1423,13 @@ const Store = (() => {
     showToast(`Ordner „${leafOf(folder)}“ gelöscht.${isEmpty ? "" : ` Der Inhalt liegt jetzt ${outer ? `in „${leafOf(outer)}“` : "ganz oben"}.`}`, "Rückgängig", undo);
   }
 
-  // Ein zweites Fenster hat Ordner geändert.
+  // Andere Fenster erfahren von Änderungen erst, wenn sie auch in der Datenbank stehen.
+  const tellOthers = () => SETTINGS.write("ordnerstand", newId());
   window.addEventListener("storage", (event) => {
     const name = String(event.key || "").replace("autodocscanner-", "");
-    if (name !== "ordner" && name !== "ordnerfarben") return;
+    if (!["ordner", "ordnerfarben", "ordnerstand"].includes(name)) return;
     SETTINGS.kept.delete(name);
-    if (view === "scan" || !Store.isAvailable()) return;
+    if (name !== "ordnerstand" || !Store.isAvailable()) return;
     syncLibrary().then(() => { if (view !== "scan" && !dialogOpen()) renderStack(); }).catch((error) => console.warn(error));
   });
 
@@ -1741,7 +1744,7 @@ const Store = (() => {
     $("recent").hidden = scans.length === 0;
     $("recent-grid").replaceChildren(...scans.slice(0, 8).map(createCover));
 
-    $("sort-button").textContent = sortedBy() === "name" ? "Nach Name" : "Nach Datum";
+    $("sort-button").innerHTML = `<span>Nach </span>${sortedBy() === "name" ? "Name" : "Datum"}`;
     $("library").classList.toggle("bare", isBare);
     renderShelf();
     renderGreeting();
@@ -2032,7 +2035,9 @@ const Store = (() => {
     $("ask-input").placeholder = isFolder ? label : "";
     if (isFolder) showFolderChoices(["", ...normalFolders()], "Kein Ordner", (folder) => entries.every((other) => other.folder === folder));
     $("ask-dialog").showModal();
-    if (!isFolder) $("ask-input").select();
+    if (isFolder) return;
+    $("ask-input").select();
+    names.offer(entry, $("ask-names"), $("ask-input"));
   }
 
   // In "Favoriten" kommt man nur über "Zu Favoriten".
@@ -2047,6 +2052,7 @@ const Store = (() => {
     $("ask-field").hidden = false;
     $("ask-save").hidden = false;
     $("ask-folders").hidden = true;
+    $("ask-names").hidden = true;
   }
 
   /** Ordner zum Antippen, Unterordner eingerückt. */
@@ -3858,6 +3864,7 @@ const Store = (() => {
       selectQuality(quality);
       showStep("form");
       dialog.showModal();
+      names.offer(scan, $("export-names"), $("export-name"));
     }
 
     /** Der Schalter "Originalgröße" und darunter, was wie groß wird. */
@@ -5876,6 +5883,76 @@ const Store = (() => {
 
   $("pick-safe").addEventListener("click", () => { const list = [...picked]; picked = null; safe.moveIn(list); });
 
+  /* ---------- Namensvorschläge ----------
+   * Liest die erste Seite still mit und schlägt daraus Namen vor. Eingetragen wird nie etwas von selbst,
+   * nur was jemand antippt. Das Gelesene bleibt im Arbeitsspeicher und wird nicht gespeichert.
+   * ---------------------------------------- */
+
+  const peeks = new WeakMap(); // Seite → { frame, result }
+  /** Liest eine Seite einmal ganz, nur zum Nachsehen. */
+  function peek(page) {
+    const frame = textFrame(page), known = peeks.get(page);
+    if (known && known.frame === frame) return known.result;
+    const result = (async () => {
+      const source = await Images.readPixels(await photoOf(page), 4096);
+      const { turn } = await findDirection(page, source, readWords(3));
+      return readFully(page, source, turn, readWords(3));
+    })();
+    peeks.set(page, { frame, result });
+    result.catch(() => { if (peeks.get(page) && peeks.get(page).result === result) peeks.delete(page); });
+    return result;
+  }
+
+  const names = (() => {
+    let round = 0;
+
+    async function suggest(entry) {
+      await whenIdle();
+      const wasLoaded = Boolean(entry.pages);
+      const page = (await ensurePages(entry)) && entry.pages.find(isUsable);
+      try {
+        if (!page) return [];
+        const result = await peek(page);
+        return isGarbled(result) ? [] : Insight.names([result], { hint: page.kind });
+      } finally { if (!wasLoaded) saver.release(entry); }
+    }
+
+    /** Zeigt die Vorschläge unter dem Textfeld. */
+    async function offer(entry, box, input) {
+      const mine = ++round;
+      box.hidden = true;
+      box.textContent = "";
+      if (entry.vault || !TextEngine.isAvailable()) return; // in "Gesichertes" ergibt sich der Name aus der Kurzfassung
+      const show = (...content) => { if (mine === round) { box.replaceChildren(...content); box.hidden = content.length === 0; } };
+      const note = document.createElement("span");
+      note.textContent = "Namen werden gesucht …";
+      const timer = setTimeout(() => show(note), 400);
+      let list = [];
+      try { list = await suggest(entry); } catch (error) { if (error.message !== "ABORTED") console.warn(error); }
+      clearTimeout(timer);
+      show(...list.filter((name) => name !== input.value).map((name) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = name;
+        button.setAttribute("aria-label", `Vorschlag übernehmen: ${name}`);
+        button.addEventListener("click", () => {
+          input.value = name;
+          input.dispatchEvent(new Event("input"));
+          mark();
+        });
+        return button;
+      }));
+      const mark = () => { for (const button of box.querySelectorAll("button")) button.setAttribute("aria-pressed", String(button.textContent === input.value)); };
+      input.oninput = mark;
+      mark();
+    }
+
+    const stop = () => { round++; };
+    return { offer, stop };
+  })();
+  $("ask-dialog").addEventListener("close", names.stop);
+  $("export-dialog").addEventListener("close", names.stop);
+
   /* ---------- Vorschlag: Das gehört nach "Gesichertes" ----------
    * Sieht ein normaler Scan nach Bon, Rechnung, Vertrag oder etwas anderem Sensiblen aus, fragt die App
    * einmal nach. Dafür liest sie die erste Seite still mit. Abschaltbar in den Einstellungen.
@@ -5901,9 +5978,7 @@ const Store = (() => {
       const page = entry.pages.find(isUsable);
       if (/^bon/.test(page.kind)) return "einem Kassenbon";
       if (!TextEngine.isAvailable()) return "";
-      const source = await Images.readPixels(await photoOf(page), 4096);
-      const { turn } = await findDirection(page, source, readWords(3));
-      const result = await readFully(page, source, turn, readWords(3));
+      const result = await peek(page);
       if (isGarbled(result)) return "";
       return Insight.sensitive([result], { hint: page.kind });
     }

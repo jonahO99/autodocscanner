@@ -10,6 +10,9 @@ Dokumentenscanner für iPad und iPhone, der vollständig auf dem Gerät läuft. 
 - Rahmen enger oder weiter stellen, Hinweis bei fehlendem Rand oder Unschärfe
 - Mehrseitige A4-PDFs speichern
 - Startseite mit allen Scans, Ordnern, Suche (auch im erkannten Text) und Filtern: zu prüfen, ohne PDF, diese Woche
+- Ordner in Ordnern, auch leere. Wird ein Ordner gelöscht, rückt sein Inhalt eine Ebene nach oben
+- Einzelne Seiten als Favorit: dieselbe Seite steht zusätzlich in „Favoriten“, jede Änderung gilt an beiden Stellen. Favoriten aus „Gesichertes“ liegen hinter dem Code
+- Namensvorschläge aus dem erkannten Text, eingetragen wird nur, was angetippt wird
 - Automatisches Speichern auf dem Gerät, mehrere Fotos in Serie aufnehmen, Originalgröße für Bons und Karten
 - Gedruckten Text in 57 Sprachen mit lateinischem Alphabet erkennen und als eigenes PDF speichern, mit Hinweis, wenn eine Seite kopf steht oder quer liegt
 - „Gesichertes“: Bons, Rechnungen und Verträge besonders gründlich scannen, das Wichtigste herausziehen und verschlüsselt hinter einem Code ablegen

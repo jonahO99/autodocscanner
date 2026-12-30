@@ -175,3 +175,15 @@ Warum der Endtest schwerer ist: Gelesen wird der Text fast fehlerfrei. Es fehlt 
 | 220 weitere erfundene Verträge | verworfen, Verlängerung auf dem Kontrollsatz schlechter |
 
 Nicht geprüft: echte Fotos von Papier, Safari, iPad.
+
+# Namensvorschläge aus dem Text (30.12.2026)
+
+`names()` in `auswertung.js` schlägt bis zu drei Dateinamen vor. Bei Bon, Rechnung und Vertrag aus Art, Absender und Datum, sonst aus Überschrift oder Betreff. Gemessen mit erfundenen, künstlich abfotografierten Dokumenten, von Hand beurteilt.
+
+| Satz | Erster Vorschlag passend |
+| --- | --- |
+| 14 Briefe, Zettel, Arbeitsblätter zum Einstellen | 12, eines ohne Vorschlag, eine reine Textseite richtig ohne Vorschlag |
+| 14 neue, einmal gemessen | 13 von 13 mit Überschrift. Eine reine Textseite bekam einen unnötigen Vorschlag |
+| 13 Rechnungen mit fremder Gestaltung | etwa 9 ganz richtig, 1 falsches Datum, 3 falscher oder fehlender Absender |
+
+Danach wurden Satzreste als Vorschlag gesperrt, die Textseite bekommt nun keinen mehr. Alle drei Sätze sind damit verbraucht. Nicht geprüft: echte Fotos von Papier, Safari, iPad.

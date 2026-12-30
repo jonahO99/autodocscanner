@@ -307,6 +307,7 @@
   <form class="window-body" id="export-form" method="dialog">
     <h2 id="export-title">PDF sichern</h2>
     <label class="field"><span class="visually-hidden">Dateiname</span><input id="export-name" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" maxlength="120"><span class="muted">.pdf</span></label>
+    <div class="names" id="export-names" role="group" aria-label="Namensvorschläge" hidden></div>
     <div class="choices" id="export-quality" role="radiogroup" aria-label="Qualität">
       <button class="choice" type="button" role="radio" data-value="high"><span>Hoch</span><small>Druck und Archiv</small><svg class="icon"><use href="#icon-check"/></svg></button>
       <button class="choice" type="button" role="radio" data-value="medium"><span>Ausgewogen</span><small>deutlich kleiner</small><svg class="icon"><use href="#icon-check"/></svg></button>
@@ -347,6 +348,7 @@
     <h2 id="ask-title"></h2>
     <div class="choices" id="ask-folders" role="radiogroup" aria-labelledby="ask-title" hidden></div>
     <label class="field" id="ask-field"><span class="visually-hidden" id="ask-label"></span><input id="ask-input" type="text" autocomplete="off" autocapitalize="sentences" spellcheck="false" enterkeyhint="done" maxlength="80"></label>
+    <div class="names" id="ask-names" role="group" aria-label="Namensvorschläge" hidden></div>
     <div class="window-actions"><button class="text-button" id="ask-cancel" type="button">Abbrechen</button><button class="button" id="ask-save" type="button">Fertig</button></div>
   </form>
 </dialog>
