@@ -677,6 +677,15 @@ const Store = (() => {
       for (const page of pages) t.objectStore("pages").put(page);
       return settled(t.objectStore("scans").put(record));
     }),
+    page: (id) => run(["pages"], "readonly", (t) => settled(t.objectStore("pages").get(id))),
+    /** Legt mehrere Scans auf einmal in andere Ordner: entweder alle oder keinen. */
+    putFolders: (folders) => run(["scans"], "readwrite", async (t) => {
+      const store = t.objectStore("scans");
+      for (const [id, folder] of folders) {
+        const record = await settled(store.get(id));
+        if (record) store.put({ ...record, folder });
+      }
+    }),
     markDeleted: (id) => run(["scans"], "readwrite", async (t) => {
       const store = t.objectStore("scans");
       const record = await settled(store.get(id));
@@ -738,7 +747,8 @@ const Store = (() => {
     return {
       id: newId(),
       name: "",
-      folder: "",
+      folder: "",         // Pfad des Ordners, siehe "Ordner"
+      favorites: [],      // Seiten, die auch in "Favoriten" stehen: { id, at, name, exported }
       created: Date.now(),
       changed: Date.now(),
       exported: 0,        // wann zuletzt ein PDF gesichert wurde
@@ -1054,6 +1064,7 @@ const Store = (() => {
       const entry = {
         id: target.id, name: target.name, folder: target.folder, created: target.created, exported: target.exported,
         look: { ...target.look }, flatten: target.flatten, spread: target.spread, sized: Boolean(target.sized),
+        favorites: (target.favorites || []).filter((f) => pages.some((page) => page.id === f.id)),
         order: pages.map((page) => page.id), count: pages.length,
         review: pages.filter((page) => page.status === "review").length,
         bytes: pages.reduce((sum, page) => sum + (page.bytes || 0) + (page.proof ? page.proof.size : 0) + (page.picture ? page.picture.size : 0), 0),
@@ -1073,7 +1084,7 @@ const Store = (() => {
         r.page.savedPicture = r.picture;
         r.page.savedContent = contentOf(r.data);
       }
-      Object.assign(target, { savedAs: key, savedCover: cover, savedContent: content, stored: true, count: entry.count, review: entry.review, bytes: entry.bytes, words: entry.words, open: entry.open, cover });
+      Object.assign(target, { savedAs: key, savedCover: cover, savedContent: content, stored: true, order: entry.order, count: entry.count, review: entry.review, bytes: entry.bytes, words: entry.words, open: entry.open, cover });
     }
 
     /** Nur was das PDF verändert. Reine Rechenergebnisse machen einen gesicherten Scan nicht wieder "ungesichert". */
@@ -1110,6 +1121,7 @@ const Store = (() => {
     }
 
     function schedule(target) {
+      if (target) target = ownerOf(target);
       if (target && target.vault && !Safe.isOpen()) return;
       if (target) waiting.add(target);
       if (![...waiting].some(canStore) || timer) return;
@@ -1118,7 +1130,8 @@ const Store = (() => {
 
     /** Gibt einen weggelegten Scan frei, sobald alles gespeichert ist. */
     async function release(target) {
-      const isUsed = () => target === scan || !target.pages || (target.vault && (safe.isShown(target) || reader.isReading(target)));
+      target = ownerOf(target);
+      const isUsed = () => target === ownerOf(scan) || !target.pages || (target.vault && (safe.isShown(target) || reader.isReading(target)));
       if (!canStore(target) || isUsed()) return;
       waiting.add(target);
       await flush();
@@ -1193,6 +1206,7 @@ const Store = (() => {
   /** Lädt die Seiten eines Scans, auch wenn zwei Stellen sie gleichzeitig brauchen, nur einmal. */
   const loading = new Map();
   function ensurePages(entry) {
+    entry = ownerOf(entry);
     if (entry.pages) return Promise.resolve(entry.pages);
     if (!loading.has(entry)) {
       loading.set(entry, saver.load(entry).then((pages) => { entry.pages = entry.pages || pages; return entry.pages; }).finally(() => loading.delete(entry)));
@@ -1206,7 +1220,7 @@ const Store = (() => {
   /** Merkt sich den offenen Scan, damit die App nach einer Unterbrechung dort weitermacht. */
   const openLastTime = SETTINGS.read("offen");
   function rememberOpen() {
-    SETTINGS.write("offen", view === "scan" && scan.pages.length && !scan.vault ? JSON.stringify([scan.id, Date.now()]) : null);
+    SETTINGS.write("offen", view === "scan" && scan.pages.length && !scan.vault ? JSON.stringify([ownerOf(scan).id, Date.now()]) : null);
   }
 
   function freshName() {
@@ -1263,7 +1277,7 @@ const Store = (() => {
     if (target !== scan) {
       opening = true;
       try {
-        if (!(await claim(target.id))) {
+        if (!(await claim(ownerOf(target).id))) {
           if (!quietly) showToast("Dieser Scan ist gerade in einem anderen Fenster offen.");
           return;
         }
@@ -1298,6 +1312,220 @@ const Store = (() => {
   /** Alle Scans mit Seiten, neueste zuerst. */
   const shownScans = () => library.filter((entry) => !entry.vault && !entry.deleted && pageCount(entry) > 0).sort(newestFirst);
 
+  /* ---------- Ordner ----------
+   * Ein Ordner ist ein Pfad aus Namen, getrennt durch SEPARATOR. So steht an jedem Scan selbst, wo er
+   * liegt, und Ordner ohne Unterordner heißen wie in älteren Versionen. Leere Ordner merkt sich "ordner".
+   * ---------------------------- */
+
+  const SEPARATOR = "\u001f";
+  const FAVORITES = "Favoriten"; // immer da, siehe unten. Enthält Verweise auf Seiten, keine eigenen Scans
+  const leafOf = (folder) => folder.slice(folder.lastIndexOf(SEPARATOR) + 1);
+  const parentOf = (folder) => folder.slice(0, Math.max(0, folder.lastIndexOf(SEPARATOR)));
+  const rootOf = (folder) => folder.split(SEPARATOR)[0];
+  const depthOf = (folder) => folder.split(SEPARATOR).length - 1;
+  const within = (outer, name) => (outer ? outer + SEPARATOR + name : name);
+  /** Liegt folder in outer oder ist es selbst? Alles liegt in "", also ganz oben. */
+  const isWithin = (folder, outer) => !outer || folder === outer || folder.startsWith(outer + SEPARATOR);
+  const pageIds = (entry) => (entry.pages ? entry.pages.map((page) => page.id) : entry.order || []);
+  const countScans = (count) => (count === 0 ? "Leer" : count === 1 ? "1 Scan" : `${count} Scans`);
+
+  function readFolders() {
+    try {
+      const list = JSON.parse(SETTINGS.read("ordner") || "[]");
+      return Array.isArray(list) ? list.filter((folder) => folder && typeof folder === "string") : [];
+    } catch (error) { return []; }
+  }
+  function writeFolders(list) {
+    const text = JSON.stringify(list.filter((folder) => folder !== FAVORITES));
+    if (text !== (SETTINGS.read("ordner") || "[]")) SETTINGS.write("ordner", text);
+  }
+
+  /** Alle Ordner, jeder direkt vor seinen Unterordnern. "Favoriten" steht oben. */
+  function allFolders() {
+    const all = new Set([FAVORITES]);
+    for (const folder of [...readFolders(), ...shownScans().map((entry) => entry.folder)]) for (let f = folder; f; f = parentOf(f)) all.add(f);
+    const compare = (a, b) => {
+      const x = a.split(SEPARATOR), y = b.split(SEPARATOR);
+      if (x[0] !== y[0] && (x[0] === FAVORITES || y[0] === FAVORITES)) return x[0] === FAVORITES ? -1 : 1;
+      const at = x.findIndex((name, i) => name !== y[i]);
+      if (at < 0 || at >= y.length) return x.length - y.length;
+      return x[at].localeCompare(y[at], "de", { numeric: true }) || (x[at] < y[at] ? -1 : 1);
+    };
+    return [...all].sort(compare);
+  }
+  const foldersIn = (outer) => allFolders().filter((folder) => parentOf(folder) === outer);
+  const cleanFolder = (name) => name.replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim();
+  const sameName = (a, b) => a.toLocaleLowerCase("de") === b.toLocaleLowerCase("de");
+  const findFolder = (outer, name) => foldersIn(outer).find((folder) => sameName(leafOf(folder), name)) || "";
+
+  /** Legt einen Ordner an. Gibt es den Namen dort schon, ist es dieser. */
+  function createFolder(outer, name) {
+    const known = findFolder(outer, name);
+    if (known) return known;
+    writeFolders([...allFolders(), within(outer, name)]);
+    return within(outer, name);
+  }
+
+  let filed = 0;                    // zählt mit, damit ein gleichzeitiger Abgleich nichts zurückdreht
+  let filing = Promise.resolve();
+  /** Legt Scans in Ordner. changes: Scan → Ordner */
+  function fileScans(changes) {
+    filed++;
+    for (const [entry, folder] of changes) entry.folder = folder;
+    const list = [...changes.keys()].filter((entry) => !entry.vault);
+    if (!Store.isAvailable() || !list.length) return Promise.resolve();
+    filing = filing.then(() => saver.flush()).then(() => Store.putFolders(list.map((entry) => [entry.id, entry.folder]))).catch((error) => {
+      console.error(error);
+      showToast("Die Änderung ließ sich nicht speichern.");
+    }).then(() => { for (const entry of list) if (entry.pages) saver.schedule(entry); });
+    return filing;
+  }
+
+  /** Benennt Ordner um, turn: alter Pfad → neuer Pfad. Ergebnis macht alles rückgängig. */
+  function remapFolders(turn) {
+    const before = allFolders(), colors = SETTINGS.read("ordnerfarben");
+    const changes = new Map(), old = new Map();
+    // Auch gelöschte Scans, die noch zurückgeholt werden können.
+    for (const entry of library) if (!entry.vault && entry.folder && turn(entry.folder) !== entry.folder) {
+      changes.set(entry, turn(entry.folder));
+      old.set(entry, entry.folder);
+    }
+    const after = [...new Set(before.map(turn).filter(Boolean))];
+    writeFolders(after);
+    folderFilter = turn(folderFilter);
+    fileScans(changes);
+    return () => {
+      const added = allFolders().filter((folder) => !after.includes(folder));
+      SETTINGS.write("ordnerfarben", colors);
+      writeFolders([...new Set([...before, ...added])]);
+      fileScans(new Map([...old].filter(([entry]) => entry.folder === changes.get(entry))));
+      renderStack();
+    };
+  }
+
+  function placeFolder(from, to) {
+    if (from === to) return;
+    if (!parentOf(from) && !parentOf(to)) { // Die Farbe wandert mit.
+      try { SETTINGS.write("ordnerfarben", JSON.stringify({ ...JSON.parse(SETTINGS.read("ordnerfarben") || "{}"), [to]: folderColors(allFolders())[from] })); } catch (error) { /* dann eben neu verteilen */ }
+    }
+    remapFolders((folder) => (isWithin(folder, from) ? to + folder.slice(from.length) : folder));
+    renderStack();
+  }
+
+  /** Löscht nur den Ordner. Was darin liegt, rutscht eine Ebene nach oben. */
+  function removeFolder(folder) {
+    const outer = parentOf(folder);
+    const isEmpty = !library.some((entry) => !entry.vault && !entry.deleted && isWithin(entry.folder, folder)) && foldersIn(folder).length === 0;
+    const undo = remapFolders((other) => (other === folder ? outer : isWithin(other, folder) ? within(outer, other.slice(folder.length + 1)) : other));
+    renderStack();
+    showToast(`Ordner „${leafOf(folder)}“ gelöscht.${isEmpty ? "" : ` Der Inhalt liegt jetzt ${outer ? `in „${leafOf(outer)}“` : "ganz oben"}.`}`, "Rückgängig", undo);
+  }
+
+  // Ein zweites Fenster hat Ordner geändert.
+  window.addEventListener("storage", (event) => {
+    const name = String(event.key || "").replace("autodocscanner-", "");
+    if (name !== "ordner" && name !== "ordnerfarben") return;
+    SETTINGS.kept.delete(name);
+    if (view === "scan" || !Store.isAvailable()) return;
+    syncLibrary().then(() => { if (view !== "scan" && !dialogOpen()) renderStack(); }).catch((error) => console.warn(error));
+  });
+
+  /* ---------- Favoriten ----------
+   * Ein Favorit ist eine einzelne Seite, die zusätzlich im Ordner "Favoriten" steht. Er zeigt auf dieselbe
+   * Seite wie der Scan und speichert nichts doppelt: Was man an einer Stelle ändert, gilt sofort an beiden.
+   * Nach außen verhält er sich wie ein Scan mit einer Seite, owner ist der Scan, zu dem sie gehört.
+   * Favoriten aus "Gesichertes" stehen nur dort, hinter dem Code.
+   * ------------------------------- */
+
+  class Favorite {
+    constructor(owner, id) {
+      Object.assign(this, { owner, pageId: id, id: `favorit-${id}`, total: 0, count: 1, hinted: true, spread: false, folder: FAVORITES, picture: null, pictureOf: 0 });
+    }
+    get data() { return this.owner.favorites.find((f) => f.id === this.pageId) || null; }
+    get pages() { return this.owner.pages && this.owner.pages.filter((page) => page.id === this.pageId); }
+    set pages(list) { /* Hinzufügen, Umordnen und Löschen geht nur im Scan selbst */ }
+    get number() { return pageIds(this.owner).indexOf(this.pageId) + 1; }
+    get isWhole() { return pageCount(this.owner) === 1; } // der Scan hat nur diese Seite
+    get name() { return (this.data && !this.isWhole && this.data.name) || (this.isWhole ? this.owner.name : `${this.owner.name}, Seite ${this.number}`); }
+    set name(name) {
+      if (this.isWhole) { this.owner.name = name; this.owner.titled = true; } else if (this.data) this.data.name = name;
+    }
+    get exported() { return this.isWhole ? this.owner.exported : (this.data && this.data.exported) || 0; }
+    set exported(time) { if (this.isWhole) this.owner.exported = time; else if (this.data) this.data.exported = time; }
+    get sized() { return this.owner.sized; }
+    set sized(value) { this.owner.sized = value; }
+    get look() { return this.owner.look; }
+    get flatten() { return this.owner.flatten; }
+    get vault() { return this.owner.vault; }
+    get created() { return this.owner.created; }
+    get changed() { return this.owner.changed; }
+    get deleted() { return this.owner.deleted; }
+    get words() { return this.owner.words; }
+    get review() { return 0; }
+    /** Das kleine Bild. Ist der Scan nicht geladen, kommt es kurz danach aus der Ablage. */
+    get cover() {
+      if (this.isWhole) return this.owner.cover;
+      if (this.pictureOf !== this.changed && Store.isAvailable()) {
+        this.pictureOf = this.changed;
+        Store.page(this.pageId).then((record) => {
+          this.picture = record && record.picture ? new Blob([record.picture], { type: "image/jpeg" }) : null;
+          if (view !== "scan" && view !== "safe" && folderFilter === FAVORITES) renderShelf();
+        }).catch((error) => console.warn(error));
+      }
+      return this.picture;
+    }
+  }
+
+  const ownerOf = (entry) => entry.owner || entry;
+  const isFavorite = (entry, id = null) => (entry.favorites || []).some((f) => (id ? f.id === id : pageIds(entry).includes(f.id)));
+  const knownFavorites = new Map(); // Kennung der Seite → Favorite
+
+  function favoriteFor(owner, id) {
+    const known = knownFavorites.get(id);
+    if (known && known.owner === owner) return known;
+    knownFavorites.set(id, new Favorite(owner, id));
+    return knownFavorites.get(id);
+  }
+
+  /** Alle ungeschützten Favoriten, der neueste zuerst. */
+  const shownFavorites = () => shownScans().filter((entry) => isFavorite(entry))
+    .flatMap((entry) => entry.favorites.filter((f) => pageIds(entry).includes(f.id)).map((f) => ({ at: f.at, favorite: favoriteFor(entry, f.id) })))
+    .sort((a, b) => b.at - a.at).map(({ favorite }) => favorite);
+
+  function keepFavorites(entry, list) {
+    entry.favorites = list;
+    saveEntry(entry);
+    if (view === "safe") safe.update(entry);
+    else renderStack();
+  }
+
+  /** Nimmt eine Seite zu den Favoriten oder wieder heraus. In "Gesichertes" gilt das für das ganze Dokument. */
+  function toggleFavorite(entry, ids) {
+    const before = entry.favorites || [], on = !before.some((f) => ids.includes(f.id));
+    const others = before.filter((f) => !ids.includes(f.id));
+    keepFavorites(entry, on ? [...others, ...ids.map((id) => ({ id, at: Date.now(), name: "", exported: 0 }))] : others);
+    if (!on && scan.owner === entry && view === "scan") goHome();
+    showToast(on ? (entry.vault ? "Liegt jetzt auch in „Gesicherte Favoriten“." : "Liegt jetzt auch in „Favoriten“.") : "Kein Favorit mehr. Das Original bleibt.", "Rückgängig", () => {
+      if (!entry.vault || safe.isOpen()) keepFavorites(entry, before);
+    });
+  }
+
+  /** Original und Favorit sind dieselbe Seite. Wer sie löscht, soll das vorher wissen. */
+  function confirmLoss(count) {
+    if (!count) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let answer = false;
+      $("confirm-title").textContent = count === 1 ? "Auch ein Favorit" : `Auch ${count} Favoriten`;
+      $("confirm-text").textContent = count === 1 ? "Favorit und Original sind dieselbe Seite. Wenn du sie löschst, verschwindet sie an beiden Stellen."
+        : "Favoriten und Originale sind dieselben Seiten. Wenn du sie löschst, verschwinden sie an beiden Stellen.";
+      $("confirm-yes").onclick = () => { answer = true; $("confirm-dialog").close(); };
+      $("confirm-dialog").addEventListener("close", () => resolve(answer), { once: true });
+      $("confirm-dialog").showModal();
+    });
+  }
+  $("confirm-no").addEventListener("click", () => $("confirm-dialog").close());
+  const lossOf = (entries) => entries.reduce((sum, entry) => sum + (entry.vault ? Number(isFavorite(entry)) : (entry.favorites || []).filter((f) => pageIds(entry).includes(f.id)).length), 0);
+
   /* Startseite: links Schnellstart, Kacheln und Ordner, rechts die Scans.
    * Auf dem Handy steht beides untereinander, die Liste öffnet sich dort als eigene Ansicht. */
 
@@ -1308,10 +1536,10 @@ const Store = (() => {
     week: { title: "Diese Woche", test: (entry) => entry.changed >= startOfWeek(), none: ["Diese Woche noch nichts", "Hier stehen Scans, an denen du seit Montag gearbeitet hast."] }
   };
   let filter = "all";        // eine der FILTERS
-  let folderFilter = "";     // oder der Name eines Ordners
+  let folderFilter = "";     // oder der Pfad eines Ordners
+  let backToAll = false;     // auf dem Handy: Der Ordner wurde aus "Alle Scans" geöffnet
   let picked = null;         // Menge ausgewählter Scans oder null
   const covers = new Map();  // Kennung des Scans → { blob, url }
-  const foldersInUse = () => [...new Set(shownScans().map((entry) => entry.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b, "de"));
   const isExported = (entry) => entry.exported >= entry.changed && entry.exported > 0;
   const reviewCount = (entry) => (entry.pages ? entry.pages.filter((page) => page.status === "review").length : entry.review || 0);
 
@@ -1347,6 +1575,7 @@ const Store = (() => {
     const review = reviewCount(entry);
     if (entry.pages && entry.pages.some(isOpen)) return { text: "Wird erkannt" };
     if (review > 0) return { text: `${review} prüfen`, mark: "red" };
+    if (entry.owner) return { text: entry.isWhole ? "1 Seite" : `Seite ${entry.number} von ${pageCount(entry.owner)}` };
     if (!isExported(entry)) return { text: "Ohne PDF", mark: "blue" };
     return { text: countPages(pageCount(entry)) };
   }
@@ -1386,14 +1615,23 @@ const Store = (() => {
     dots.setAttribute("aria-label", `Weitere Aktionen für ${entry.name}`);
     dots.addEventListener("click", () => {
       menuEntry = entry;
+      if (entry.owner) {
+        $("favorite-menu").querySelector('[data-action="source"]').hidden = entry.isWhole;
+        popups.toggle($("favorite-menu"), dots);
+        return;
+      }
+      const favorite = $("scan-menu").querySelector('[data-action="favorite"]');
+      favorite.hidden = pageCount(entry) !== 1 || !(entry.pages ? entry.pages.every(isUsable) : entry.cover);
+      favorite.textContent = isFavorite(entry) ? "Aus Favoriten nehmen" : "Zu Favoriten";
       popups.toggle($("scan-menu"), dots);
     });
     return item;
   }
 
-  /** Jeder Ordner behält seine Farbe, auch wenn andere dazukommen. */
-  function folderColors(folders) {
+  /** Jeder Ordner behält seine Farbe, auch wenn andere dazukommen. Unterordner erben sie. */
+  function folderColors(all) {
     const COLORS = 6;
+    const folders = all.filter((folder) => !parentOf(folder) && folder !== FAVORITES);
     let known = {};
     try { known = JSON.parse(SETTINGS.read("ordnerfarben") || "{}") || {}; } catch (error) { /* unlesbar, dann neu verteilen */ }
     const colors = {};
@@ -1405,25 +1643,72 @@ const Store = (() => {
       colors[folder] = uses.indexOf(Math.min(...uses));
     }
     const text = JSON.stringify(colors);
-    if (folders.length && text !== JSON.stringify(known)) SETTINGS.write("ordnerfarben", text);
+    if (text !== JSON.stringify(known)) SETTINGS.write("ordnerfarben", text);
     return colors;
   }
+  const folderSign = (folder, colors) => (rootOf(folder) === FAVORITES
+    ? `<i class="color-favorite"><svg class="icon" aria-hidden="true"><use href="#icon-${folder === FAVORITES ? "star" : "folder"}"/></svg></i>`
+    : `<i class="color-${colors[rootOf(folder)]}"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg></i>`);
 
+  const searchWords = () => $("archive-search").value.trim().toLocaleLowerCase("de").split(/\s+/).filter(Boolean);
+
+  /**
+   * "Alle Scans" zeigt oben die Ordner und darunter nur, was in keinem liegt. Ein Ordner zeigt seinen eigenen
+   * Inhalt. Die Suche und die übrigen Kacheln finden Scans auch in Unterordnern.
+   */
   function matchingScans() {
-    const words = $("archive-search").value.trim().toLocaleLowerCase("de").split(/\s+/).filter(Boolean);
-    const matches = shownScans().filter((entry) => {
-      if (folderFilter ? entry.folder !== folderFilter : !FILTERS[filter].test(entry)) return false;
-      if (words.length === 0) return true;
-      const text = `${entry.name} ${entry.folder} ${entry.pages ? entry.pages.map(textOf).join(" ") : entry.words}`.toLocaleLowerCase("de");
+    const words = searchWords();
+    const inFavorites = folderFilter === FAVORITES;
+    const matches = [...(inFavorites ? shownFavorites() : []), ...shownScans()].filter((entry) => {
+      if (words.length === 0) return folderFilter || filter === "all" ? entry.folder === folderFilter : FILTERS[filter].test(entry);
+      if (!isWithin(entry.folder, folderFilter) || !FILTERS[folderFilter ? "all" : filter].test(entry)) return false;
+      const text = `${entry.name} ${entry.folder.split(SEPARATOR).join(" ")} ${entry.pages ? entry.pages.map(textOf).join(" ") : entry.words || ""}`.toLocaleLowerCase("de");
       return words.every((word) => text.includes(word));
     });
     return sortedBy() === "name" ? matches.sort((a, b) => a.name.localeCompare(b.name, "de", { numeric: true })) : matches;
   }
 
+  function matchingFolders() {
+    if (!folderFilter && filter !== "all") return [];
+    const words = searchWords();
+    if (words.length) return allFolders().filter((folder) => folder !== folderFilter && isWithin(folder, folderFilter) && words.every((word) => leafOf(folder).toLocaleLowerCase("de").includes(word)));
+    // Leere "Favoriten" stehen nur in der Seitenleiste.
+    return foldersIn(folderFilter).filter((folder) => folder !== FAVORITES || countIn(FAVORITES) > 0 || Safe.isSetUp());
+  }
+
+  const countIn = (folder) => shownScans().filter((entry) => isWithin(entry.folder, folder)).length + (folder === FAVORITES ? shownFavorites().length : 0);
+
+  /** Der Unterordner "Gesicherte Favoriten" öffnet sich in "Gesichertes" und nur mit dem Code. */
+  function createSafeTile() {
+    const item = document.createElement("li");
+    item.className = "folder-tile";
+    item.innerHTML = `<button class="folder-open" type="button"><i class="color-favorite"><svg class="icon" aria-hidden="true"><use href="#icon-lock"/></svg></i><span><b>Gesicherte Favoriten</b><small>Nur mit Code</small></span></button>`;
+    item.firstChild.addEventListener("click", () => safe.openFavorites());
+    return item;
+  }
+
+  function createFolderTile(folder, colors) {
+    const item = document.createElement("li");
+    item.className = "folder-tile";
+    item.innerHTML = `<button class="folder-open" type="button">${folderSign(folder, colors)}<span><b></b><small></small></span></button>
+      <button class="dots" type="button" aria-haspopup="true" aria-expanded="false"><i></i><i></i><i></i></button>`;
+    const count = countScans(countIn(folder));
+    item.querySelector("b").textContent = leafOf(folder);
+    item.querySelector("small").textContent = count;
+    const open = item.querySelector(".folder-open"), dots = item.querySelector(".dots");
+    open.setAttribute("aria-label", `Ordner ${leafOf(folder)}, ${count}`);
+    open.addEventListener("click", () => showScans("all", folder));
+    dots.hidden = folder === FAVORITES;
+    dots.setAttribute("aria-label", `Weitere Aktionen für Ordner ${leafOf(folder)}`);
+    dots.addEventListener("click", () => openFolderMenu(folder, dots));
+    return item;
+  }
+
   function renderLibrary() {
     const scans = shownScans();
-    const folders = foldersInUse();
-    if (folderFilter && !folders.includes(folderFilter)) folderFilter = "";
+    const folders = allFolders();
+    writeFolders(folders); // Ein Ordner bleibt, auch wenn der letzte Scan ihn verlässt
+    while (folderFilter && !folders.includes(folderFilter)) folderFilter = parentOf(folderFilter);
 
     for (const button of $("filters").children) {
       const { filter: name } = button.dataset;
@@ -1437,45 +1722,57 @@ const Store = (() => {
     const colors = folderColors(folders);
     const list = $("folder-list");
     list.textContent = "";
-    for (const folder of folders) {
+    // Unterordner klappen nur dort auf, wo man gerade ist.
+    for (const folder of folders.filter((other) => !parentOf(other) || (folderFilter && isWithin(folderFilter, parentOf(other))))) {
       const item = document.createElement("li");
-      item.innerHTML = `<button type="button"><i class="color-${colors[folder]}"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg></i><b></b><span></span><svg class="icon chevron" aria-hidden="true"><use href="#icon-forward"/></svg></button>`;
+      item.innerHTML = `<button type="button">${folderSign(folder, colors)}<b></b><span></span><svg class="icon chevron" aria-hidden="true"><use href="#icon-forward"/></svg></button>`;
       const button = item.firstChild;
       button.dataset.folder = folder;
+      button.style.setProperty("--depth", Math.min(depthOf(folder), 5));
       button.classList.toggle("active", folder === folderFilter);
       button.setAttribute("aria-pressed", String(folder === folderFilter));
-      item.querySelector("b").textContent = folder;
-      item.querySelector("span").textContent = scans.filter((entry) => entry.folder === folder).length;
+      item.querySelector("b").textContent = leafOf(folder);
+      item.querySelector("span").textContent = countIn(folder) || "";
       button.addEventListener("click", () => showScans("all", folder));
       list.append(item);
     }
-    list.hidden = folders.length === 0;
-    $("folder-hint").hidden = folders.length > 0;
-    $("folders").hidden = scans.length === 0;
+    const isBare = scans.length === 0 && folders.length === 1;
+    $("folders").hidden = isBare;
     $("recent").hidden = scans.length === 0;
     $("recent-grid").replaceChildren(...scans.slice(0, 8).map(createCover));
 
     $("sort-button").textContent = sortedBy() === "name" ? "Nach Name" : "Nach Datum";
-    $("library").classList.toggle("bare", scans.length === 0);
+    $("library").classList.toggle("bare", isBare);
     renderShelf();
     renderGreeting();
     showUsage();
   }
 
+  /** Was in einem leeren Ordner steht. */
+  const EMPTY_FOLDER = ["Hier liegt noch nichts", "Über die drei Punkte an einem Scan legst du ihn in diesen Ordner."];
+  const EMPTY_FAVORITES = ["Noch keine Favoriten", "Tippe bei einer Seite auf die drei Punkte und dann auf „Zu Favoriten“."];
+
   /** Die rechte Seite, auch bei jedem Buchstaben im Suchfeld. */
   function renderShelf() {
-    const matches = matchingScans();
+    const matches = matchingScans(), folders = matchingFolders();
     if (picked) for (const entry of [...picked]) if (!matches.includes(entry)) picked.delete(entry);
+    const colors = folderColors(allFolders());
+    $("folder-tiles").replaceChildren(...folders.map((folder) => createFolderTile(folder, colors)));
+    const isSafeHere = folderFilter === FAVORITES && Safe.isSetUp() && !searchWords().length;
+    if (isSafeHere) $("folder-tiles").prepend(createSafeTile());
+    $("folder-tiles").hidden = $("folder-tiles").children.length === 0;
+    $("folder-tiles").inert = Boolean(picked);
     $("archive-grid").replaceChildren(...matches.map(createCover));
     const query = $("archive-search").value.trim();
-    const none = matches.length === 0;
+    const none = matches.length === 0 && folders.length === 0;
     $("archive-none").hidden = !none;
     $("search-dog").hidden = !none || !query;
-    $("resting-dog").hidden = shownScans().length > 0;
+    $("resting-dog").hidden = shownScans().length > 0 || Boolean(folderFilter);
     // Es bewegt sich immer nur ein Hund.
     $("home-dog").classList.toggle("still", none && Boolean(query));
     if (none) {
-      const [title, text] = query ? ["Nichts gefunden", `Für „${query}“ gibt es ${folderFilter || filter !== "all" ? "hier " : ""}keinen Treffer.`] : FILTERS[filter].none;
+      const [title, text] = query ? ["Nichts gefunden", `Für „${query}“ gibt es ${folderFilter || filter !== "all" ? "hier " : ""}keinen Treffer.`]
+        : folderFilter ? (folderFilter === FAVORITES ? EMPTY_FAVORITES : EMPTY_FOLDER) : FILTERS[filter].none;
       $("none-title").textContent = title;
       $("none-text").textContent = text;
     }
@@ -1485,9 +1782,14 @@ const Store = (() => {
   function renderPicking() {
     const active = Boolean(picked);
     $("library").classList.toggle("picking", active);
-    $("shelf-title").textContent = active ? (picked.size ? `${picked.size} ausgewählt` : "Scans auswählen") : folderFilter || FILTERS[filter].title;
+    $("shelf-title").textContent = active ? (picked.size ? `${picked.size} ausgewählt` : "Scans auswählen") : folderFilter ? leafOf(folderFilter) : FILTERS[filter].title;
+    $("shelf-back").classList.toggle("deep", Boolean(folderFilter) && !active);
+    $("shelf-more").hidden = active || folderFilter === FAVORITES;
+    $("shelf-more").classList.toggle("adds", !folderFilter);
+    $("shelf-more").querySelector("use").setAttribute("href", folderFilter ? "#icon-more" : "#icon-folder-new");
+    $("shelf-more").setAttribute("aria-label", folderFilter ? `Weitere Aktionen für Ordner ${leafOf(folderFilter)}` : "Neuer Ordner");
     $("sort-button").hidden = active;
-    $("pick-button").hidden = active;
+    $("pick-button").hidden = active || folderFilter === FAVORITES;
     $("pick-all").hidden = !active;
     $("pick-done").hidden = !active;
     $("pick-tools").hidden = !active;
@@ -1500,7 +1802,7 @@ const Store = (() => {
 
   function startPicking(entry) {
     picked = new Set(entry ? [entry] : []);
-    if (view === "home" && isNarrow()) showScans("all", "", true);
+    if (view === "home" && isNarrow()) showScans("all", entry ? entry.folder : "", true);
     else renderShelf();
   }
 
@@ -1511,6 +1813,7 @@ const Store = (() => {
     popups.close();
     safe.lock();
     if (view === "safe") view = shelfView = "home";
+    if (folder && !parentOf(folder) && folder !== parentOf(folderFilter)) backToAll = view === "archive" && !folderFilter;
     filter = name;
     folderFilter = folder;
     $("archive-search").value = "";
@@ -1534,6 +1837,7 @@ const Store = (() => {
     $("archive-search").focus();
   });
   $("shelf-back").addEventListener("click", () => {
+    if (folderFilter && (!isNarrow() || parentOf(folderFilter) || backToAll)) { showScans("all", parentOf(folderFilter)); return; }
     showScans("all");
     goTo("home");
   });
@@ -1559,6 +1863,24 @@ const Store = (() => {
   });
   $("pick-folder").addEventListener("click", () => askFor("folder", [...picked][0], [...picked]));
   $("pick-remove").addEventListener("click", () => removeScans([...picked]));
+
+  let menuFolder = "";
+  function openFolderMenu(folder, anchor) {
+    menuFolder = folder;
+    popups.toggle($("folder-menu"), anchor);
+  }
+  $("folder-menu").addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    popups.close(true);
+    if (button.dataset.action === "remove") removeFolder(menuFolder);
+    else askAboutFolder(button.dataset.action, menuFolder);
+  });
+  $("folder-add").addEventListener("click", () => askAboutFolder("create", ""));
+  $("shelf-more").addEventListener("click", (event) => {
+    if (folderFilter) openFolderMenu(folderFilter, event.currentTarget);
+    else askAboutFolder("create", "");
+  });
 
   /* Begrüßung mit Hund. Der Name bleibt auf dem Gerät. */
 
@@ -1677,57 +1999,122 @@ const Store = (() => {
     popups.close(true);
     if (button.dataset.action === "rename") askFor("name", menuEntry);
     if (button.dataset.action === "folder") askFor("folder", menuEntry);
+    if (button.dataset.action === "favorite") toggleFavorite(menuEntry, pageIds(menuEntry));
     if (button.dataset.action === "safe") safe.moveIn([menuEntry]);
     if (button.dataset.action === "select") startPicking(menuEntry);
     if (button.dataset.action === "remove") removeScans([menuEntry]);
   });
 
+  $("favorite-menu").addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button || !menuEntry) return;
+    popups.close(true);
+    const { owner, pageId } = menuEntry;
+    if (button.dataset.action === "rename") askFor("name", menuEntry);
+    if (button.dataset.action === "source") showInScan(owner, pageId);
+    if (button.dataset.action === "remove") toggleFavorite(owner, [pageId]);
+  });
+
+  /** Öffnet den Scan, zu dem ein Favorit gehört, und rückt die Seite ins Bild. */
+  async function showInScan(owner, id) {
+    await openScan(owner);
+    if (scan === owner && view === "scan" && tiles.has(id)) tiles.get(id).scrollIntoView({ block: "center" });
+  }
+
   /** Kleines Fenster für Namen und Ordner. */
-  let asked = null; // { kind, entry, entries }
+  let asked = null; // { kind, entry, entries } oder { kind, folder }
   function askFor(kind, entry, entries = [entry]) {
-    asked = { kind, entry, entries };
+    const outer = rootOf(folderFilter) === FAVORITES ? "" : folderFilter;
+    asked = { kind, entry, entries, outer };
     const isFolder = kind === "folder";
+    const label = !isFolder ? "Name" : outer ? `Neuer Ordner in „${leafOf(outer)}“` : "Neuer Ordner";
+    prepareAsking(isFolder ? "In Ordner legen" : "Umbenennen", label, isFolder ? "" : entry.name);
+    $("ask-input").placeholder = isFolder ? label : "";
+    if (isFolder) showFolderChoices(["", ...normalFolders()], "Kein Ordner", (folder) => entries.every((other) => other.folder === folder));
+    $("ask-dialog").showModal();
+    if (!isFolder) $("ask-input").select();
+  }
+
+  // In "Favoriten" kommt man nur über "Zu Favoriten".
+  const normalFolders = () => allFolders().filter((folder) => rootOf(folder) !== FAVORITES);
+
+  function prepareAsking(title, label, value) {
+    $("ask-title").textContent = title;
+    $("ask-label").textContent = label;
     $("ask-input").inputMode = "text";
-    $("ask-title").textContent = isFolder ? "Ordner" : "Umbenennen";
-    $("ask-label").textContent = isFolder ? "Neuer Ordner" : "Name";
-    $("ask-input").placeholder = isFolder ? "Neuer Ordner" : "";
-    $("ask-input").value = isFolder ? "" : entry.name;
-    const choices = $("ask-folders");
-    choices.textContent = "";
-    choices.hidden = !isFolder || foldersInUse().length === 0;
-    for (const folder of isFolder ? ["", ...foldersInUse()] : []) {
+    $("ask-input").placeholder = label;
+    $("ask-input").value = value;
+    $("ask-field").hidden = false;
+    $("ask-save").hidden = false;
+    $("ask-folders").hidden = true;
+  }
+
+  /** Ordner zum Antippen, Unterordner eingerückt. */
+  function showFolderChoices(folders, topName, isChosen) {
+    const colors = folderColors(allFolders());
+    $("ask-folders").hidden = false;
+    $("ask-folders").replaceChildren(...folders.map((folder) => {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "choice";
       button.setAttribute("role", "radio");
-      button.setAttribute("aria-checked", String(entries.every((other) => other.folder === folder)));
-      button.innerHTML = '<span></span><svg class="icon"><use href="#icon-check"/></svg>';
-      button.querySelector("span").textContent = folder || "Kein Ordner";
-      button.addEventListener("click", () => finishAsking(folder));
-      choices.append(button);
+      button.setAttribute("aria-checked", String(isChosen(folder)));
+      button.style.setProperty("--depth", Math.min(folder ? depthOf(folder) : 0, 6));
+      button.innerHTML = `${folder ? folderSign(folder, colors) : ""}<span></span><svg class="icon"><use href="#icon-check"/></svg>`;
+      button.querySelector("span").textContent = folder ? leafOf(folder) : topName;
+      if (depthOf(folder) > 0) button.setAttribute("aria-label", folder.split(SEPARATOR).join(", darin "));
+      button.addEventListener("click", () => finishAsking(folder, true));
+      return button;
+    }));
+  }
+
+  /** action: "create" (neuer Ordner in folder), "rename" oder "move" */
+  function askAboutFolder(action, folder) {
+    asked = { kind: `${action}-folder`, folder };
+    if (action === "create") prepareAsking(folder ? `Neuer Ordner in „${leafOf(folder)}“` : "Neuer Ordner", "Name", "");
+    if (action === "rename") prepareAsking("Ordner umbenennen", "Name", leafOf(folder));
+    if (action === "move") {
+      prepareAsking(`„${leafOf(folder)}“ verschieben`, "", "");
+      $("ask-field").hidden = true;
+      $("ask-save").hidden = true;
+      showFolderChoices(["", ...normalFolders().filter((other) => !isWithin(other, folder))], "Ganz oben", (other) => other === parentOf(folder));
     }
     $("ask-dialog").showModal();
-    if (!isFolder) $("ask-input").select();
+    if (action !== "move") { $("ask-input").focus(); $("ask-input").select(); }
+  }
+
+  function finishFolder(kind, folder, value) {
+    if (kind === "create-folder") {
+      if (!value) return;
+      if (findFolder(folder, value)) showToast("Diesen Ordner gibt es hier schon.");
+      else createFolder(folder, value);
+      renderStack();
+      return;
+    }
+    const outer = kind === "move-folder" ? value : parentOf(folder);
+    const name = kind === "move-folder" ? leafOf(folder) : value;
+    if (!name) return;
+    const known = findFolder(outer, name);
+    if (known && known !== folder) showToast(kind === "move-folder" ? "Dort gibt es schon einen Ordner mit diesem Namen." : "Diesen Ordner gibt es hier schon.");
+    else placeFolder(folder, within(outer, name));
   }
 
   /** Fragt nach der Breite eines Blatts in Millimetern. null = abgebrochen oder unsinnig. */
   function askForWidth(current) {
     return new Promise((resolve) => {
       asked = { kind: "width", resolve };
-      $("ask-title").textContent = "Breite in Millimetern";
-      $("ask-label").textContent = "Breite in Millimetern";
+      prepareAsking("Breite in Millimetern", "Breite in Millimetern", current ? current.toLocaleString("de-DE") : "");
       $("ask-input").placeholder = "zum Beispiel 120";
-      $("ask-input").value = current ? current.toLocaleString("de-DE") : "";
       $("ask-input").inputMode = "decimal";
-      $("ask-folders").hidden = true;
       $("ask-dialog").showModal();
       $("ask-input").select();
       $("ask-dialog").addEventListener("close", () => resolve(null), { once: true });
     });
   }
 
-  async function finishAsking(value) {
-    const { kind, entry, entries, resolve } = asked;
+  /** isChoice: Ein Ordner aus der Liste wurde angetippt, sonst kommt der Wert aus dem Textfeld. */
+  async function finishAsking(value, isChoice = false) {
+    const { kind, entry, entries, resolve, folder, outer } = asked;
     if (kind === "width") {
       const width = Number(value.replace(",", ".").replace(/[^\d.]/g, ""));
       if (width >= 10 && width <= 1200) resolve(Math.round(width * 10) / 10);
@@ -1736,27 +2123,33 @@ const Store = (() => {
     }
     $("ask-dialog").close();
     if (kind === "value") { resolve(value); return; }
+    if (kind.endsWith("-folder")) { finishFolder(kind, folder, isChoice ? value : cleanFolder(value)); return; }
     if (kind === "name") {
       if (!value) return;
       entry.name = value;
       entry.titled = true;
       if (entry === scan) showName();
+      await saveEntry(entry);
     } else {
-      for (const other of entries) other.folder = value;
+      const name = isChoice ? "" : cleanFolder(value);
+      if (!isChoice && !name) return; // nichts getippt, nichts geändert
+      const target = isChoice ? value : createFolder(outer, name);
+      if (target === FAVORITES) { showToast("„Favoriten“ füllst du über „Zu Favoriten“ im Menü."); return; }
       picked = null;
+      await fileScans(new Map(entries.map((other) => [other, target])));
     }
-    for (const other of entries) await saveEntry(other);
     renderStack();
   }
 
   /** Ändert nur Angaben wie Name oder Ordner, auch wenn der Scan gerade nicht geladen ist. */
   async function saveEntry(entry) {
+    entry = ownerOf(entry);
     if (!canStore(entry)) return;
     if (entry.pages) { saver.schedule(entry); return; }
     try {
       const store = storeOf(entry);
       const record = (await store.scans()).find((other) => other.id === entry.id);
-      if (record) await store.putScan({ ...record, ...(entry.vault ? { summary: entry.summary, titled: Boolean(entry.titled) } : {}), name: entry.name, folder: entry.folder, exported: entry.exported, review: entry.review || 0, deleted: Boolean(entry.deleted) });
+      if (record) await store.putScan({ ...record, ...(entry.vault ? { summary: entry.summary, titled: Boolean(entry.titled) } : {}), name: entry.name, folder: entry.folder, favorites: entry.favorites || [], exported: entry.exported, review: entry.review || 0, deleted: Boolean(entry.deleted) });
     } catch (error) {
       console.error(error);
       showToast("Die Änderung ließ sich nicht speichern.");
@@ -1767,10 +2160,11 @@ const Store = (() => {
   $("ask-save").addEventListener("click", () => finishAsking($("ask-input").value.trim()));
   $("ask-cancel").addEventListener("click", () => $("ask-dialog").close());
 
-  async function removeScans(entries) {
+  async function removeScans(entries, isConfirmed = false) {
+    if (!isConfirmed && !(await confirmLoss(lossOf(entries)))) return;
     // Der offene Scan bleibt im Arbeitsspeicher, bis das Löschen endgültig ist.
     for (const entry of entries) entry.deleted = true;
-    if (entries.includes(scan)) {
+    if (entries.includes(ownerOf(scan))) {
       scan = createScan(scan, false);
       scan.name = freshName();
       bindScan();
@@ -1803,6 +2197,12 @@ const Store = (() => {
     const cover = covers.get(entry.id);
     if (cover) URL.revokeObjectURL(cover.url);
     covers.delete(entry.id);
+    for (const id of pageIds(entry)) {
+      const small = covers.get(`favorit-${id}`);
+      if (small) URL.revokeObjectURL(small.url);
+      covers.delete(`favorit-${id}`);
+      knownFavorites.delete(id);
+    }
     if (storeOf(entry).isAvailable()) storeOf(entry).clear(entry.id).then(showUsage).catch((error) => console.warn(error));
   }
 
@@ -1820,20 +2220,24 @@ const Store = (() => {
   /** Gleicht die Liste mit der Datenbank ab, auch wenn ein zweites Fenster etwas geändert hat. */
   async function syncLibrary(atStart = false) {
     const days = atStart ? Number(SETTINGS.read("frist")) || 0 : 0;
+    await filing;
+    const before = filed;
     const records = new Map((await Store.scans()).map((record) => [record.id, record]));
     for (const [id, record] of records) {
-      const expired = days > 0 && isExported(record) && record.changed < Date.now() - days * 86400000;
+      const expired = days > 0 && isExported(record) && record.changed < Date.now() - days * 86400000 && !(record.favorites || []).length;
       if (atStart && (record.deleted || !record.count || expired)) {
         Store.clear(id).catch((error) => console.warn(error));
         records.delete(id);
         continue;
       }
       const known = library.find((entry) => entry.id === id);
+      if (known && known.pages && filed === before && !record.deleted) known.folder = record.folder || ""; // ein anderes Fenster hat Ordner geändert
       if (known && (known.pages || known.deleted)) continue;
       if (record.deleted || !record.count) {
         records.delete(id);
         continue;
       }
+      if (known && filed !== before) record.folder = known.folder; // eben erst hier geändert
       const cover = known && known.changed === record.changed && known.cover ? known.cover
         : record.cover ? new Blob([record.cover], { type: "image/jpeg" }) : null;
       if (known) Object.assign(known, record, { cover });
@@ -1916,7 +2320,7 @@ const Store = (() => {
     // Wer aus "Gesichertes" heraus fotografiert hat und inzwischen gesperrt wurde, soll das Foto dort wiederfinden.
     if (view === "safe" && !safe.isOpen() && safe.isAwaited()) { safe.keepFiles(images); return; }
     const inside = view === "safe" && safe.isOpen();
-    if (view !== "scan" && !(more && inside && scan.vault)) beginScan(inside);
+    if ((view !== "scan" || scan.owner) && !(more && inside && scan.vault)) beginScan(inside);
     if (!scan.pages.some(isOpen)) scan.total = 0;
     scan.total += images.length;
     for (const file of images) scan.pages.push(createPage(file, newId()));
@@ -2096,7 +2500,7 @@ const Store = (() => {
   /** Macht aus einem Foto mit mehreren Blättern eine Seite je Blatt. */
   function takeSheets(page) {
     const index = scan.pages.indexOf(page);
-    if (index < 0 || !page.sheets.length) return;
+    if (index < 0 || !page.sheets.length || scan.owner) return;
     const before = {};
     for (const key of ["corners", "sheets", "suggestions", "turn", "status", "note", "adjusted"]) before[key] = page[key];
     const [first, ...others] = page.sheets;
@@ -2140,22 +2544,30 @@ const Store = (() => {
 
   /** Stammen mehrere Seiten aus dem alten Foto (Doppelseite), ersetzt das neue sie alle. */
   function replacePhoto(page, file) {
-    const old = scan.pages.map((other, index) => ({ page: other, index })).filter((entry) => entry.page.photoId === page.photoId);
-    const fresh = createPage(file, newId());
+    const home = page.scan; // auch wenn gerade nur der Favorit offen ist
+    const old = home.pages.map((other, index) => ({ page: other, index })).filter((entry) => entry.page.photoId === page.photoId);
+    const fresh = createPage(file, newId(), home);
     fresh.look = page.look;
     fresh.flatten = page.flatten;
     if (!scan.pages.some(isOpen)) scan.total = 0;
     scan.total++;
     const { index } = old[0];
-    scan.pages = scan.pages.filter((other) => other.photoId !== page.photoId);
-    scan.pages.splice(index, 0, fresh);
+    const { favorites } = home;
+    const ids = old.map((entry) => entry.page.id);
+    home.pages = home.pages.filter((other) => other.photoId !== page.photoId);
+    home.pages.splice(index, 0, fresh);
+    if (isFavorite(home, page.id)) home.favorites = [...favorites.filter((f) => !ids.includes(f.id)), { ...favorites.find((f) => f.id === page.id), id: fresh.id }];
+    if (scan.owner) scan = favoriteFor(home, fresh.id);
     renderStack();
     pump();
     fresh.undoSwap = () => {
+      const inFavorite = Boolean(scan.owner);
       // Das neue Foto kann inzwischen selbst mehrere Seiten ergeben haben.
-      if (scan.pages.some((other) => other.photoId === fresh.photoId && isOpen(other))) scan.total--;
-      scan.pages = scan.pages.filter((other) => other.photoId !== fresh.photoId);
-      for (const entry of old) scan.pages.splice(Math.min(entry.index, scan.pages.length), 0, entry.page);
+      if (home.pages.some((other) => other.photoId === fresh.photoId && isOpen(other))) scan.total--;
+      home.pages = home.pages.filter((other) => other.photoId !== fresh.photoId);
+      for (const entry of old) home.pages.splice(Math.min(entry.index, home.pages.length), 0, entry.page);
+      home.favorites = favorites;
+      if (inFavorite) scan = favoriteFor(home, page.id);
       view = "scan";
       renderStack();
       pump();
@@ -2210,7 +2622,7 @@ const Store = (() => {
     item.className = "tile";
     item.innerHTML = `
       <button class="tile-open" type="button"><img class="paper" alt="" draggable="false" hidden><span class="placeholder paper"></span>${BRACKETS}<span class="pick" aria-hidden="true"><svg class="icon small"><use href="#icon-check"/></svg></span></button>
-      <div class="tile-info"><span class="tile-label"><span class="tile-number"></span><span class="tile-state"></span></span>
+      <div class="tile-info"><span class="tile-label"><span class="tile-number"></span><svg class="icon star" aria-hidden="true"><use href="#icon-star"/></svg><span class="tile-state"></span></span>
         <button class="dots" type="button" aria-haspopup="true" aria-expanded="false"><i></i><i></i><i></i></button></div>`;
     item.querySelector(".tile-open").addEventListener("click", () => {
       if (selected) toggleSelected(page);
@@ -2271,6 +2683,7 @@ const Store = (() => {
     if (page.status === "waiting") notes.push("wartet");
     if (page.status === "working") notes.push("wird erkannt");
     if (flagOf(page)) notes.push(flagOf(page));
+    if (isFavorite(page.scan, page.id)) notes.push("Favorit");
     if (page.note) notes.push(page.note);
     if (page.spreadIndex >= 0) notes.push(page.spreadIndex === 0 ? "linke Buchseite" : "rechte Buchseite");
     if (page.bend) notes.push("glattgezogen");
@@ -2285,6 +2698,7 @@ const Store = (() => {
     const number = index + 1;
     const flag = flagOf(page);
     item.classList.toggle("flagged", Boolean(flag));
+    item.classList.toggle("starred", isFavorite(page.scan, page.id));
     item.classList.toggle("working", page.status === "working");
     item.querySelector(".tile-number").textContent = number;
     item.querySelector(".tile-state").textContent = flag;
@@ -2325,6 +2739,13 @@ const Store = (() => {
     menuItem("sheets").hidden = !page.sheets.length;
     if (page.sheets.length) menuItem("sheets").textContent = takeSheetsLabel(page);
     menuItem("replace").disabled = isOpen(page);
+    menuItem("favorite").hidden = Boolean(scan.vault); // dort gilt es für das ganze Dokument
+    menuItem("favorite").disabled = !isUsable(page);
+    // Ein Favorit zeigt nur diese eine Seite. Umordnen, Ersetzen und Löschen gehört in den Scan.
+    for (const action of ["left", "right", "replace", "select", "delete"]) menuItem(action).hidden = Boolean(scan.owner);
+    if (scan.owner) menuItem("sheets").hidden = true;
+    menuItem("source").hidden = !scan.owner || scan.isWhole;
+    menuItem("favorite").textContent = isFavorite(page.scan, page.id) ? "Aus Favoriten nehmen" : "Zu Favoriten";
     popups.toggle($("page-menu"), anchor);
   }
 
@@ -2337,6 +2758,8 @@ const Store = (() => {
     if (action === "suggestion") swapSuggestion(page);
     if (action === "sheets") takeSheets(page);
     if (action === "replace") askForPhoto(page);
+    if (action === "favorite") toggleFavorite(page.scan, [page.id]);
+    if (action === "source") showInScan(page.scan, page.id);
     if (action === "left") movePage(page, -1);
     if (action === "right") movePage(page, 1);
     if (action === "rotate") rotatePage(page);
@@ -2380,7 +2803,8 @@ const Store = (() => {
     $("export-button").disabled = usable === 0 || open > 0;
     $("text-button").disabled = usable === 0 || open > 0;
     $("unify-area").hidden = !scan.pages.some((page) => page.look);
-    $("bottombar").hidden = view !== "scan" || open > 0;
+    $("bottombar").hidden = view !== "scan" || open > 0 || Boolean(scan.owner);
+    $("add-button").hidden = Boolean(scan.owner);
     $("export-button").hidden = open > 0;
     $("text-button").hidden = open > 0;
     // Bei einer einzelnen Seite genügt der Hinweis an der Seite selbst.
@@ -2427,7 +2851,8 @@ const Store = (() => {
   }
 
   /** Löscht Seiten. "Rückgängig" setzt sie wieder an ihre alten Plätze. */
-  function deletePages(list) {
+  async function deletePages(list) {
+    if (!(await confirmLoss(list.filter((page) => isFavorite(page.scan, page.id)).length))) return;
     const removed = scan.pages.map((page, index) => ({ page, index })).filter(({ page }) => list.includes(page));
     if (removed.length === 0) return;
     scan.total -= removed.filter(({ page }) => isOpen(page)).length;
@@ -2621,6 +3046,7 @@ const Store = (() => {
     }
 
     grid.addEventListener("pointerdown", (event) => {
+      if (scan.owner) return; // ein Favorit ist nur eine Seite
       if (drag || press || event.button > 0 || view !== "scan") return;
       if (event.target.closest(".dots")) return;
       const page = pageAt(event.target);
@@ -2867,6 +3293,7 @@ const Store = (() => {
       seen.add(page.photoId);
       const fresh = createPage(page.file, page.photoId);
       fresh.look = page.look;
+      scan.favorites = scan.favorites.map((f) => (f.id === page.id ? { ...f, id: fresh.id } : f));
       return [fresh];
     });
     scan.total = scan.pages.filter(isOpen).length;
@@ -4859,6 +5286,7 @@ const Store = (() => {
       const [name, about] = item.querySelector(".safe-name").children;
       const [sum, due] = item.querySelector(".safe-sum").children;
       name.textContent = entry.name;
+      if (isFavorite(entry)) name.insertAdjacentHTML("beforeend", '<svg class="icon star" role="img" aria-label="Favorit"><use href="#icon-star"/></svg>');
       const open = summary ? factsOf(summary).filter((f) => !f.sure).length : 0;
       about.textContent = !summary ? stateOf(entry) || "Noch nicht ausgelesen"
         : [ARTS[summary.art], dateOf(entry.created), ...(pageCount(entry) > 1 ? [countPages(pageCount(entry))] : []), ...(open ? [`${open} unsicher`] : [])].join(" · ");
@@ -4876,13 +5304,13 @@ const Store = (() => {
 
     function renderList() {
       const all = entries();
-      const list = all.filter((entry) => kind === "all" || (entry.summary ? entry.summary.art : "anderes") === kind);
+      const list = all.filter((entry) => kind === "all" || (kind === "favorite" ? isFavorite(entry) : false) || (entry.summary ? entry.summary.art : "anderes") === kind);
       selectKinds(kind);
-      $("safe-kinds").hidden = all.length < 2;
+      $("safe-kinds").hidden = all.length < 2 && kind === "all";
       $("safe-rows").replaceChildren(...list.map(createRow));
       $("safe-none").hidden = list.length > 0;
-      $("safe-none-title").textContent = all.length ? "Nichts von dieser Art" : "Noch nichts gesichert";
-      $("safe-none-text").textContent = all.length ? "" : "Scanne hier Bons, Rechnungen und Verträge. Sie werden besonders gründlich gelesen und auf das Wichtigste gekürzt.";
+      $("safe-none-title").textContent = kind === "favorite" ? "Keine gesicherten Favoriten" : all.length ? "Nichts von dieser Art" : "Noch nichts gesichert";
+      $("safe-none-text").textContent = kind === "favorite" ? "Öffne ein Dokument, tippe oben auf die drei Punkte und dann auf „Zu Favoriten“." : all.length ? "" : "Scanne hier Bons, Rechnungen und Verträge. Sie werden besonders gründlich gelesen und auf das Wichtigste gekürzt.";
     }
 
     /* ----- Ein Dokument ----- */
@@ -5192,7 +5620,8 @@ const Store = (() => {
           }
           if (isOpen() && view === "safe") {
             if (wanted.length === 1) show(wanted[0]);
-            showToast(wanted.length === 1 ? "Liegt jetzt nur noch in „Gesichertes“." : `${wanted.length} Scans liegen jetzt nur noch in „Gesichertes“.`);
+            const also = wanted.some((entry) => isFavorite(entry)) ? " Favoriten daraus stehen jetzt in „Gesicherte Favoriten“." : "";
+            showToast((wanted.length === 1 ? "Liegt jetzt nur noch in „Gesichertes“." : `${wanted.length} Scans liegen jetzt nur noch in „Gesichertes“.`) + also);
           }
         } catch (error) {
           console.error(error);
@@ -5245,7 +5674,7 @@ const Store = (() => {
           entry.pages = first;
           for (const pages of others) {
             const single = createScan(entry, true);
-            Object.assign(single, { look: { ...entry.look }, created: entry.created, name: freshName(), pages });
+            Object.assign(single, { look: { ...entry.look }, created: entry.created, name: freshName(), pages, favorites: (entry.favorites || []).filter((f) => pages.some((page) => page.id === f.id)) });
             for (const page of pages) page.scan = single;
             saver.forgetSaved(single);
             library.unshift(single);
@@ -5327,7 +5756,15 @@ const Store = (() => {
       if (!shown || shown === entry) render();
     }
 
-    $("safe-entry").addEventListener("click", () => { afterwards = null; gate = isOpen() ? gate : ""; if (view === "safe" && shown) { hide(); return; } goTo("safe"); });
+    /** Der Unterordner von "Favoriten": derselbe Bereich, gleich gefiltert. */
+    function openFavorites() {
+      afterwards = null;
+      gate = isOpen() ? gate : "";
+      kind = "favorite";
+      goTo("safe");
+    }
+
+    $("safe-entry").addEventListener("click", () => { kind = "all"; afterwards = null; gate = isOpen() ? gate : ""; if (view === "safe" && shown) { hide(); return; } goTo("safe"); });
     $("safe-back").addEventListener("click", () => {
       if (isOpen() && shown) hide();
       else { showScans("all"); goTo("home"); }
@@ -5343,6 +5780,7 @@ const Store = (() => {
     const item = (menu, action) => $(menu).querySelector(`[data-action="${action}"]`);
     $("safe-more").addEventListener("click", (event) => {
       if (shown) {
+        item("safe-menu", "favorite").textContent = isFavorite(shown) ? "Aus Favoriten nehmen" : "Zu Favoriten";
         item("safe-menu", "split").hidden = !shown.pages || new Set(shown.pages.map((page) => page.photoId)).size < 2;
         item("safe-menu", "again").disabled = !shown.pages || Boolean(reader.current()) || !TextEngine.isAvailable();
         popups.toggle($("safe-menu"), event.currentTarget);
@@ -5371,7 +5809,8 @@ const Store = (() => {
         render();
         reader.wake();
       }
-      if (action === "remove") { hide(); removeScans([entry]); }
+      if (action === "favorite") toggleFavorite(entry, pageIds(entry));
+      if (action === "remove") confirmLoss(lossOf([entry])).then((sure) => { if (sure) { hide(); removeScans([entry], true); } });
     });
 
     $("safe-settings").addEventListener("click", async (event) => {
@@ -5416,7 +5855,7 @@ const Store = (() => {
 
     Safe.canUseTouch().then((possible) => { canTouch = possible; if (gate === "code" && view === "safe") showGate("code"); });
 
-    return { isOpen, isShown, isAwaited: () => awaited, mark, keepFiles, hasWaiting: () => waitingFiles.length > 0, connect, lock, render, update, show, moveIn, entries };
+    return { isOpen, isShown, isAwaited: () => awaited, mark, keepFiles, hasWaiting: () => waitingFiles.length > 0, connect, lock, render, update, show, moveIn, entries, openFavorites };
   })();
 
   function renderSafeEntry() {
@@ -5427,12 +5866,8 @@ const Store = (() => {
   function askForValue(label, current) {
     return new Promise((resolve) => {
       asked = { kind: "value", resolve };
-      $("ask-title").textContent = label;
-      $("ask-label").textContent = label;
+      prepareAsking(label, label, current);
       $("ask-input").placeholder = "Leer lassen für den gelesenen Wert";
-      $("ask-input").value = current;
-      $("ask-input").inputMode = "text";
-      $("ask-folders").hidden = true;
       $("ask-dialog").showModal();
       $("ask-input").select();
       $("ask-dialog").addEventListener("close", () => setTimeout(() => resolve(null), 0), { once: true });

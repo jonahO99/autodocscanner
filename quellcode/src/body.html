@@ -14,6 +14,8 @@
   <symbol id="icon-pdf" viewBox="0 0 24 24"><path d="M12 5v10M8 11.500l4 4 4-4M6 19h12"/></symbol>
   <symbol id="icon-week" viewBox="0 0 24 24"><path d="M5 7h14v12H5zM5 11h14M9 4.500V8M15 4.500V8"/></symbol>
   <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M4 6.500h6l2 2h8v10H4z"/></symbol>
+  <symbol id="icon-folder-new" viewBox="0 0 24 24"><path d="M4 6.500h6l2 2h8v10H4zM12 11v5M9.500 13.500h5"/></symbol>
+  <symbol id="icon-star" viewBox="0 0 24 24"><path d="M12 4.300l2.350 4.950 5.400.700-3.950 3.750 1 5.400L12 16.450 7.200 19.100l1-5.400-3.950-3.750 5.400-.700z"/></symbol>
   <symbol id="icon-lock" viewBox="0 0 24 24"><path d="M6.500 11h11A1.500 1.500 0 0 1 19 12.500v6a1.500 1.500 0 0 1-1.500 1.500h-11A1.500 1.500 0 0 1 5 18.500v-6A1.500 1.500 0 0 1 6.500 11zM8 11V8a4 4 0 0 1 8 0v3"/></symbol>
   <symbol id="icon-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M8.300 12v.01M12 12v.01M15.700 12v.01" stroke-width="2.200"/></symbol>
 </svg>
@@ -56,21 +58,23 @@
     </div>
     <button class="safe-entry" id="safe-entry" type="button"><i><svg class="icon" aria-hidden="true"><use href="#icon-lock"/></svg></i><b>Gesichertes</b><span id="safe-count"></span><svg class="icon chevron" aria-hidden="true"><use href="#icon-forward"/></svg></button>
     <section class="recent" id="recent"><h2>Zuletzt</h2><ol class="covers" id="recent-grid"></ol></section>
-    <section class="folders" id="folders"><h2>Ordner</h2><ul class="folder-list" id="folder-list"></ul><p class="folder-hint" id="folder-hint">Ordner legst du über die drei Punkte an einem Scan an.</p></section>
+    <section class="folders" id="folders"><div class="folders-head"><h2>Ordner</h2><button class="icon-button" id="folder-add" type="button" aria-label="Neuer Ordner"><svg class="icon"><use href="#icon-folder-new"/></svg></button></div><ul class="folder-list" id="folder-list"></ul></section>
     <div class="greeting"><i class="dog" id="home-dog" aria-hidden="true"></i>
       <p><b id="greeting"></b><span id="privacy-note"></span><button id="name-hint" type="button" hidden>Wie heißt du?</button></p>
       <button class="icon-button" id="settings-button" type="button" aria-label="Einstellungen" aria-haspopup="true" aria-expanded="false"><svg class="icon"><use href="#icon-more"/></svg></button></div>
   </aside>
   <main class="shelf" id="shelf" aria-label="Scans">
     <header class="shelf-head" id="shelf-head">
-      <button class="icon-button shelf-back" id="shelf-back" type="button" aria-label="Zur Startseite"><svg class="icon"><use href="#icon-back"/></svg></button>
+      <button class="icon-button shelf-back" id="shelf-back" type="button" aria-label="Zurück"><svg class="icon"><use href="#icon-back"/></svg></button>
       <h2 id="shelf-title"></h2>
       <label class="search" id="search-box"><span class="visually-hidden">Scans durchsuchen</span><svg class="icon small" aria-hidden="true"><use href="#icon-search"/></svg><input id="archive-search" type="search" placeholder="Suchen" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></label>
       <button class="text-button accent" id="sort-button" type="button" aria-haspopup="true" aria-expanded="false"></button>
       <button class="text-button accent" id="pick-button" type="button">Auswählen</button>
+      <button class="icon-button accent" id="shelf-more" type="button" aria-haspopup="true" aria-expanded="false"><svg class="icon"><use href="#icon-more"/></svg></button>
       <button class="text-button accent" id="pick-all" type="button" hidden>Alle</button>
       <button class="text-button accent" id="pick-done" type="button" hidden>Fertig</button>
     </header>
+    <ul class="folder-tiles" id="folder-tiles" aria-label="Ordner" hidden></ul>
     <ol class="covers" id="archive-grid"></ol>
     <div class="shelf-none" id="archive-none" role="status" hidden><i class="dog suchen" id="search-dog" aria-hidden="true" hidden></i><i class="dog resting" id="resting-dog" aria-hidden="true" hidden></i><b id="none-title"></b><span id="none-text"></span></div>
   </main>
@@ -106,7 +110,7 @@
         <button class="button" id="safe-scan" type="button" aria-haspopup="true" aria-expanded="false"><svg class="icon small" aria-hidden="true"><use href="#icon-camera"/></svg>Scannen</button>
         <button class="text-button accent" id="safe-photos" type="button">Fotos wählen</button>
         <div class="modes" id="safe-kinds" role="radiogroup" aria-label="Nach Art filtern">
-          <button type="button" role="radio" data-value="all"><span>Alle</span></button><button type="button" role="radio" data-value="bon"><span>Bons</span></button><button type="button" role="radio" data-value="rechnung"><span>Rechnungen</span></button><button type="button" role="radio" data-value="vertrag"><span>Verträge</span></button><button type="button" role="radio" data-value="anderes"><span>Andere</span></button></div>
+          <button type="button" role="radio" data-value="all"><span>Alle</span></button><button type="button" role="radio" data-value="favorite"><span>Favoriten</span></button><button type="button" role="radio" data-value="bon"><span>Bons</span></button><button type="button" role="radio" data-value="rechnung"><span>Rechnungen</span></button><button type="button" role="radio" data-value="vertrag"><span>Verträge</span></button><button type="button" role="radio" data-value="anderes"><span>Andere</span></button></div>
       </div>
       <ol class="safe-rows" id="safe-rows"></ol>
       <div class="shelf-none" id="safe-none" role="status" hidden><b id="safe-none-title"></b><span id="safe-none-text"></span></div>
@@ -165,6 +169,8 @@
   <button type="button" role="menuitem" data-action="suggestion" class="accent"></button>
   <button type="button" role="menuitem" data-action="sheets" class="accent" hidden></button>
   <button type="button" role="menuitem" data-action="upright" class="accent" hidden>Aufrecht drehen</button>
+  <button type="button" role="menuitem" data-action="favorite">Zu Favoriten</button>
+  <button type="button" role="menuitem" data-action="source" hidden>Im Scan zeigen</button>
   <button type="button" role="menuitem" data-action="left">Nach vorn</button>
   <button type="button" role="menuitem" data-action="right">Nach hinten</button>
   <button type="button" role="menuitem" data-action="rotate">Drehen</button>
@@ -174,13 +180,26 @@
 </div>
 <div class="popup menu" id="scan-menu" role="menu" hidden>
   <button type="button" role="menuitem" data-action="rename">Umbenennen</button>
-  <button type="button" role="menuitem" data-action="folder">Ordner</button>
+  <button type="button" role="menuitem" data-action="folder">In Ordner legen</button>
+  <button type="button" role="menuitem" data-action="favorite">Zu Favoriten</button>
   <button type="button" role="menuitem" data-action="safe">In Gesichertes</button>
   <button type="button" role="menuitem" data-action="select">Auswählen</button>
   <button type="button" role="menuitem" data-action="remove" class="danger">Löschen</button>
 </div>
+<div class="popup menu" id="favorite-menu" role="menu" hidden>
+  <button type="button" role="menuitem" data-action="source">Im Scan zeigen</button>
+  <button type="button" role="menuitem" data-action="rename">Umbenennen</button>
+  <button type="button" role="menuitem" data-action="remove">Aus Favoriten nehmen</button>
+</div>
+<div class="popup menu" id="folder-menu" role="menu" hidden>
+  <button type="button" role="menuitem" data-action="create">Neuer Ordner darin</button>
+  <button type="button" role="menuitem" data-action="rename">Umbenennen</button>
+  <button type="button" role="menuitem" data-action="move">Verschieben</button>
+  <button type="button" role="menuitem" data-action="remove" class="danger">Ordner löschen</button>
+</div>
 <div class="popup menu" id="safe-menu" role="menu" hidden>
   <button type="button" role="menuitem" data-action="rename">Umbenennen</button>
+  <button type="button" role="menuitem" data-action="favorite">Zu Favoriten</button>
   <button type="button" role="menuitem" data-action="split">Fotos einzeln ablegen</button>
   <button type="button" role="menuitem" data-action="again">Neu auslesen</button>
   <button type="button" role="menuitem" data-action="out">Zu den normalen Scans</button>
@@ -327,9 +346,17 @@
   <form class="window-body" id="ask-form" method="dialog">
     <h2 id="ask-title"></h2>
     <div class="choices" id="ask-folders" role="radiogroup" aria-labelledby="ask-title" hidden></div>
-    <label class="field"><span class="visually-hidden" id="ask-label"></span><input id="ask-input" type="text" autocomplete="off" autocapitalize="sentences" spellcheck="false" enterkeyhint="done" maxlength="80"></label>
+    <label class="field" id="ask-field"><span class="visually-hidden" id="ask-label"></span><input id="ask-input" type="text" autocomplete="off" autocapitalize="sentences" spellcheck="false" enterkeyhint="done" maxlength="80"></label>
     <div class="window-actions"><button class="text-button" id="ask-cancel" type="button">Abbrechen</button><button class="button" id="ask-save" type="button">Fertig</button></div>
   </form>
+</dialog>
+
+<dialog class="window small" id="confirm-dialog" aria-labelledby="confirm-title">
+  <div class="window-body">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-text"></p>
+    <div class="window-actions"><button class="text-button" id="confirm-no" type="button">Abbrechen</button><button class="text-button danger" id="confirm-yes" type="button">Löschen</button></div>
+  </div>
 </dialog>
 
 <dialog class="window languages" id="about-dialog" aria-labelledby="about-title">
