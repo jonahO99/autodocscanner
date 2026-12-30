@@ -1,0 +1,23 @@
+// Korrektur merken: Vorschlag bei der nächsten Rechnung, Neustart, Vergessen, kein Klartext, Löschen
+const G=require('./gemeinsam');const R=process.argv[4]||'rechnung_001';(async()=>{const t=await G.start();const {p,check,url}=t;await p.goto(url);await p.waitForTimeout(1200);
+const NAME='Probename Quittengarten GmbH';const toast=()=>p.textContent('#toast-text');
+await t.setup('2468');
+const row=()=>p.locator('#safe-facts li').filter({hasText:/^Von|^Absender|^Rechnung von/}).first();
+const scan=async()=>{await p.setInputFiles('#photos-input',G.DEV(R));await t.facts();await p.waitForTimeout(600)};
+const change=async(v)=>{const r=p.locator('#safe-facts li').nth(await index());if(await r.locator('.fact').getAttribute('aria-pressed')!=='true')await r.locator('.fact').click();await p.locator('#safe-facts li').nth(await index()).locator('.text-button').click();await p.fill('#ask-input',v);await p.keyboard.press('Enter');await p.waitForTimeout(700)};
+const texts=()=>p.locator('#safe-facts li').allTextContents();let at=-1;const index=async()=>at;
+await scan();console.log('    ',(await texts()).join(' | ').slice(0,500));at=(await p.locator('#safe-facts li small').allTextContents()).findIndex(x=>/absender|von/i.test(x));check('Absender gefunden',at>=0);
+const before=await p.locator('#safe-facts li').nth(at).locator('b').textContent();
+await change(NAME);check('gemerkt',/^Gemerkt/.test(await toast()),await toast());check('von dir geändert',/von dir geändert/.test((await texts())[at]));
+await p.click('#safe-back');await p.waitForTimeout(500);await scan();
+check('Vorschlag bei der nächsten Rechnung',(await texts())[at].includes(NAME)&&/gemerkt/.test((await texts())[at]),(await texts())[at]);check('Titel mit neuem Namen',(await p.textContent('#safe-title')).includes('Quittengarten'));await t.shot('t8_vorschlag');
+await p.waitForTimeout(2500);
+const klar=await p.evaluate(async()=>{const dec=new TextDecoder();let all='';for(const {name} of await indexedDB.databases()){const db=await new Promise(r=>{const q=indexedDB.open(name);q.onsuccess=()=>r(q.result)});for(const s of db.objectStoreNames){const list=await new Promise(r=>{const q=db.transaction(s).objectStore(s).getAll();q.onsuccess=()=>r(q.result)});const walk=v=>{if(v instanceof ArrayBuffer||ArrayBuffer.isView(v))all+=dec.decode(v);else if(v&&typeof v==='object')Object.values(v).forEach(walk);else all+=' '+v};list.forEach(walk)}db.close()}return all+JSON.stringify(localStorage)});
+check('kein Klartext',!/Quittengarten|quittengarten/.test(klar));
+await p.reload();await p.waitForTimeout(1200);await p.click('#safe-entry');await t.open('2468');await p.waitForSelector('#safe-list:not([hidden])');await scan();
+check('nach Neustart noch gemerkt',(await texts())[at].includes(NAME));
+await change('');check('vergessen',/^Vergessen/.test(await toast()),await toast());check('wieder der gelesene Name',(await texts())[at].includes(before),(await texts())[at]);
+await p.click('#safe-back');await p.waitForTimeout(500);await scan();check('kein Vorschlag mehr',!(await texts())[at].includes(NAME));
+await change(NAME);await p.click('#safe-back');await p.waitForTimeout(500);await p.click('#safe-more');await p.click('#safe-settings [data-action=forget]');await p.waitForTimeout(500);check('alle gelöscht',/gelöscht/.test(await toast()),await toast());
+await p.click('#safe-more');check('Menüpunkt weg',!(await p.isVisible('#safe-settings [data-action=forget]')));
+await t.end()})().catch(e=>{console.error(e);process.exit(1)});

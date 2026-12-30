@@ -23,6 +23,7 @@ const Safe = (() => {
   let dataKey = null;    // nur solange entsperrt
   let state = "connecting";
   let record = null;     // Schlüsseleintrag mit den Umhüllungen
+  let learned = {};      // gemerkte Korrekturen, nur solange entsperrt
 
   const isPossible = () => Boolean(window.crypto && crypto.subtle && window.isSecureContext);
   const random = (length) => crypto.getRandomValues(new Uint8Array(length));
@@ -109,6 +110,7 @@ const Safe = (() => {
 
   function lock() {
     dataKey = null;
+    learned = {};
     if (letGo) letGo();
     letGo = null;
   }
@@ -195,6 +197,19 @@ const Safe = (() => {
   async function markDeleted(id) {
     const sealed = await getRaw("scans", id);
     if (sealed) await putRaw([["scans", await close("scans", { ...await open("scans", sealed), deleted: true })]]);
+  }
+
+  /* ---------- Gemerkte Korrekturen: verschlüsselt wie alles andere ---------- */
+
+  async function loadLearned() {
+    const sealed = await getRaw("key", "learned");
+    if (!sealed) { learned = {}; return; }
+    try { learned = (await open("key", sealed)).names || {}; } catch (error) { learned = {}; console.warn("Gemerkte Korrekturen unlesbar"); }
+  }
+
+  async function saveLearned(names) {
+    learned = names;
+    await putRaw([["key", await close("key", { id: "learned", names })]]);
   }
 
   /* ---------- Schlüssel ---------- */
@@ -359,6 +374,6 @@ const Safe = (() => {
     connect, isPossible, state: () => state, isAvailable: () => state === "ready", isLasting: () => Boolean(base), isOpen: () => dataKey !== null, isSetUp: () => record !== null,
     settings: () => ({ kind: record ? record.kind : "digits", length: record ? record.length : 4, hasTouch: Boolean(record && record.passkey), isNoted: !record || record.noted !== false }),
     create, unlock, unlockWithRecovery, changeCode, renewRecovery, waiting, isCode, canUseTouch, addTouch, finishTouch, unlockWithTouch, confirmRecovery: () => save({ noted: true }), removeTouch: () => save({ passkey: null }), reset, lock,
-    scans, pages, photo, putPhoto, putScan, markDeleted, clear
+    scans, pages, photo, putPhoto, putScan, markDeleted, clear, loadLearned, saveLearned, learned: () => learned
   };
 })();

@@ -2505,11 +2505,18 @@ function createVisionCore() {
   function detectThoroughly(rgba, width, height, spread) {
     const first = detectDocument(rgba, width, height, spread);
     const own = frameOf(first);
+    const size = (corners) => Math.abs(polygonArea(corners));
+    // Bons, Rechnungen und Verträge sind keine Bücher. Was wie ein Falz aussieht, ist hier meist ein Knick oder eine
+    // gedruckte Trennlinie auf einem querliegenden Blatt. Darum gilt das ganze Blatt, die Hälfte bleibt als Vorschlag.
+    if (!spread && first.reason === "book" && own) {
+      const whole = (first.suggestions[0] || []).find((frame) => size(frame) > 1.25 * size(own) && containsPoint(frame, centerOf(own)));
+      if (whole) return { ...first, corners: whole, pages: [whole], suggestions: [[own, ...first.suggestions[0].filter((frame) => frame !== whole)].slice(0, 3)],
+        confidence: Math.min(first.confidence, DOUBT), reason: "", check: "doubt" };
+    }
     // Doppelseiten und mehrere einzeln gefundene Blätter bleiben, wie sie sind.
     if (first.pages.length > 1 || (first.sheets && first.sheets.length > 1)) return { ...first, check: "same" };
 
     const gray = withoutColor(rgba);
-    const size = (corners) => Math.abs(polygonArea(corners));
     const quick = glance(gray, width, height);
     const agree = own && quick ? Math.max(...quick.frames.map((frame) => sharedArea(own, frame))) : 0;
     const isWhole = !own || size(own) > 0.9;
@@ -3905,7 +3912,121 @@ function createVisionCore() {
    * Bereitet eine Seite für die Texterkennung vor: Schatten entfernen, dann
    * Tabellenlinien löschen, weil sie sonst als Buchstaben gelesen werden.
    */
+  /**
+   * Helle Schrift auf dunklen Flächen (farbige Briefköpfe) für das Lesen umkehren. Sonst hält der
+   * Lichtausgleich die Fläche für einen Schatten und die Schrift verschwindet mit ihm.
+   */
+  function invertDarkAreas(rgba, width, height) {
+    const cell = 8, columns = Math.ceil(width / cell), rows = Math.ceil(height / cell), total = columns * rows;
+    if (columns < 20 || rows < 20) return;
+    const luma = (p) => (rgba[p] * 77 + rgba[p + 1] * 150 + rgba[p + 2] * 29) >> 8;
+    // Papierhelligkeit je Kachel, denn das Licht fällt selten gleichmäßig.
+    const tile = Math.ceil(Math.max(width, height) / 8), across = Math.ceil(width / tile), down = Math.ceil(height / tile);
+    const counts = Array.from({ length: across * down }, () => new Uint32Array(64)), all = new Uint32Array(64);
+    for (let y = 0; y < height; y += 4) for (let x = 0; x < width; x += 4) {
+      const bin = luma((y * width + x) * 4) >> 2;
+      counts[Math.floor(y / tile) * across + Math.floor(x / tile)][bin]++;
+      all[bin]++;
+    }
+    const levelOf = (bins) => {
+      const sum = bins.reduce((a, b) => a + b, 0);
+      let seen = 0;
+      for (let i = 63; i >= 0; i--) { seen += bins[i]; if (seen > sum * 0.2) return i * 4 + 2; }
+      return 0;
+    };
+    const usual = levelOf(all);
+    if (usual < 60) return;
+    const papers = counts.map((bins) => Math.max(levelOf(bins), usual * 0.62));
+    const paperAt = (x, y) => papers[Math.floor(y / tile) * across + Math.floor(x / tile)];
+    const mask = new Uint8Array(total);
+    for (let r = 0; r < rows; r++) for (let c = 0; c < columns; c++) {
+      let dark = 0, seen = 0;
+      const limit = paperAt(c * cell, r * cell) * 0.6;
+      for (let y = r * cell; y < Math.min(height, (r + 1) * cell); y += 2) for (let x = c * cell; x < Math.min(width, (c + 1) * cell); x += 2) { seen++; if (luma((y * width + x) * 4) < limit) dark++; }
+      if (dark > seen * 0.7) mask[r * columns + c] = 1;
+    }
+    /** Fläche um n Zellen wachsen (value 1) oder schrumpfen (value 0) lassen. */
+    const spread = (source, n, value) => {
+      let from = source;
+      for (const [dx, dy] of [[1, 0], [0, 1]]) {
+        const to = new Uint8Array(from);
+        for (let r = 0; r < rows; r++) for (let c = 0; c < columns; c++) if (from[r * columns + c] === value) {
+          for (let k = -n; k <= n; k++) {
+            const cc = c + dx * k, rr = r + dy * k;
+            if (cc >= 0 && rr >= 0 && cc < columns && rr < rows) to[rr * columns + cc] = value;
+          }
+        }
+        from = to;
+      }
+      return from;
+    };
+    // Erst Reste schwarzer Schrift entfernen, dann Lücken durch die helle Schrift schließen.
+    const core = spread(spread(mask, 2, 0), 2, 1);
+    const reach = Math.max(4, Math.round(columns * 0.022));
+    const closed = spread(spread(core, reach, 1), reach, 0);
+    const queue = new Int32Array(total), state = new Uint8Array(total);
+    let changed = false;
+    for (let seed = 0; seed < total; seed++) {
+      if (!closed[seed] || state[seed]) continue;
+      let end = 0, left = columns, right = 0, top = rows, bottom = 0;
+      queue[end++] = seed;
+      state[seed] = 1;
+      for (let head = 0; head < end; head++) {
+        const i = queue[head], r = (i / columns) | 0, c = i - r * columns;
+        left = Math.min(left, c); right = Math.max(right, c); top = Math.min(top, r); bottom = Math.max(bottom, r);
+        for (const k of [c ? i - 1 : -1, c < columns - 1 ? i + 1 : -1, r ? i - columns : -1, r < rows - 1 ? i + columns : -1]) if (k >= 0 && closed[k] && !state[k]) { state[k] = 1; queue[end++] = k; }
+      }
+      const w = right - left + 1, h = bottom - top + 1;
+      const fits = w > columns * 0.12 && h > rows * 0.045 && end > w * h * 0.55 && end < total * 0.6;
+      for (let k = 0; k < end; k++) state[queue[k]] = fits ? 3 : 2;
+      if (fits) {
+        // Löcher durch dichte kleine Schrift füllen: alles, was in Zeile und Spalte zwischen den Rändern der Fläche liegt.
+        const x0 = new Int32Array(h).fill(columns), x1 = new Int32Array(h), y0 = new Int32Array(w).fill(rows), y1 = new Int32Array(w);
+        for (let k = 0; k < end; k++) {
+          const i = queue[k], r = (i / columns) | 0, c = i - r * columns;
+          x0[r - top] = Math.min(x0[r - top], c); x1[r - top] = Math.max(x1[r - top], c);
+          y0[c - left] = Math.min(y0[c - left], r); y1[c - left] = Math.max(y1[c - left], r);
+        }
+        for (let r = top; r <= bottom; r++) for (let c = left; c <= right; c++) if (c >= x0[r - top] && c <= x1[r - top] && r >= y0[c - left] && r <= y1[c - left]) state[r * columns + c] = 3;
+      }
+      changed = changed || fits;
+    }
+    if (!changed) return;
+    const area = new Uint8Array(total);
+    for (let i = 0; i < total; i++) area[i] = state[i] === 3 ? 1 : 0;
+    // Farbe der Fläche rundherum, weich gemittelt über die dunklen Bildpunkte
+    const sums = new Float64Array((columns + 1) * (rows + 1)), hits = new Float64Array((columns + 1) * (rows + 1));
+    for (let r = 0; r < rows; r++) for (let c = 0; c < columns; c++) {
+      let sum = 0, n = 0;
+      if (area[r * columns + c]) {
+        const limit = paperAt(c * cell, r * cell) * 0.6;
+        for (let y = r * cell; y < Math.min(height, (r + 1) * cell); y += 2) for (let x = c * cell; x < Math.min(width, (c + 1) * cell); x += 2) { const v = luma((y * width + x) * 4); if (v < limit) { sum += v; n++; } }
+      }
+      const at = (r + 1) * (columns + 1) + c + 1;
+      sums[at] = sum + sums[at - 1] + sums[at - columns - 1] - sums[at - columns - 2];
+      hits[at] = n + hits[at - 1] + hits[at - columns - 1] - hits[at - columns - 2];
+    }
+    const ground = new Float32Array(total);
+    for (let r = 0; r < rows; r++) for (let c = 0; c < columns; c++) if (area[r * columns + c]) {
+      const n = 7, a = Math.max(0, r - n) * (columns + 1), b = Math.min(rows, r + n + 1) * (columns + 1), x0 = Math.max(0, c - n), x1 = Math.min(columns, c + n + 1);
+      const box = (f) => f[b + x1] - f[a + x1] - f[b + x0] + f[a + x0];
+      ground[r * columns + c] = box(sums) / Math.max(1, box(hits));
+    }
+    const outer = spread(area, 1, 1), inner = spread(area, 1, 0);
+    for (let y = 0; y < height; y++) for (let x = 0, r = (y / cell) | 0; x < width; x++) {
+      const at = r * columns + ((x / cell) | 0);
+      if (!outer[at]) continue;
+      const p = (y * width + x) * 4, paper = paperAt(x, y), v = luma(p);
+      let next;
+      if (inner[at]) next = Math.max(0, Math.min(255, usual - Math.max(0, v - ground[at] - 6) * 1.3));
+      else if (v < paper * 0.75) next = usual; // Rand der Fläche
+      else continue;
+      rgba[p] = rgba[p + 1] = rgba[p + 2] = next;
+    }
+  }
+
   function prepareForText(rgba, width, height) {
+    invertDarkAreas(rgba, width, height);
     flattenLighting(rgba, width, height);
     const curve = buildToneCurve(40, 214, 0, 0);
     const count = width * height;
@@ -3920,11 +4041,11 @@ function createVisionCore() {
     const unit = Math.min(width, height);
     const thinLimit = Math.max(6, Math.round(unit * 0.0055));
     const queue = new Int32Array(count);
-    for (let seed = 0; seed < count; seed++) {
-      if (dark[seed] !== 1) continue;
+    /** Sammelt die Form ab seed in queue und setzt sie in dark von before auf after. Liefert Größe und Lage. */
+    const collect = (seed, before, after) => {
       let end = 0;
       queue[end++] = seed;
-      dark[seed] = 2;
+      dark[seed] = after;
       let left = width, right = 0, top = height, bottom = 0;
       for (let head = 0; head < end; head++) {
         const i = queue[head];
@@ -3936,19 +4057,50 @@ function createVisionCore() {
         for (let dy = y > 0 ? -1 : 0; dy <= (y < height - 1 ? 1 : 0); dy++) {
           for (let dx = x > 0 ? -1 : 0; dx <= (x < width - 1 ? 1 : 0); dx++) {
             const k = i + dy * width + dx;
-            if (dark[k] === 1) {
-              dark[k] = 2;
+            if (dark[k] === before) {
+              dark[k] = after;
               queue[end++] = k;
             }
           }
         }
       }
-      const boxWidth = right - left + 1, boxHeight = bottom - top + 1;
+      return { seed, end, left, top, boxWidth: right - left + 1, boxHeight: bottom - top + 1 };
+    };
+    const shapes = [], suspects = [];
+    for (let seed = 0; seed < count; seed++) {
+      if (dark[seed] !== 1) continue;
+      const shape = collect(seed, 1, 2);
+      const { end, boxWidth, boxHeight } = shape;
       const long = Math.max(boxWidth, boxHeight), short = Math.min(boxWidth, boxHeight);
       const isStroke = end / long <= thinLimit &&
         ((long > unit * 0.022 && short <= thinLimit) || (long > unit * 0.04 && short < long * 0.12));
       const isGrid = long > unit * 0.05 && end < boxWidth * boxHeight * 0.12;
-      if (!isStroke && !isGrid) continue;
+      if (isStroke || isGrid) suspects.push(shape);
+      else if (boxHeight > unit * 0.01 && boxHeight < unit * 0.12) shapes.push(shape);
+    }
+    // Bei großer Schrift, etwa auf Bons und Karten, sind auch l, I und 1 lang und dünn. Steht dicht daneben
+    // ein Zeichen von ähnlicher Höhe, gehört der Strich zu einem Wort und bleibt.
+    const rows = new Map(), rowSize = Math.max(8, Math.round(unit * 0.03));
+    for (const shape of shapes) {
+      for (let r = Math.floor(shape.top / rowSize); r <= Math.floor((shape.top + shape.boxHeight) / rowSize); r++) {
+        if (!rows.has(r)) rows.set(r, []);
+        rows.get(r).push(shape);
+      }
+    }
+    const isLetter = ({ left, top, boxWidth, boxHeight }) => {
+      if (boxHeight < boxWidth * 3 || boxHeight > unit * 0.1) return false;
+      const lowest = top + boxHeight, near = rows.get(Math.floor((lowest - 1) / rowSize)) || [];
+      return near.some((other) => {
+        const gap = Math.max(other.left - left - boxWidth, left - other.left - other.boxWidth);
+        // Gleiche Grundlinie, bei g, p und q etwas tiefer. Eine Tabellenlinie ist deutlich höher als die Schrift daneben.
+        const drop = other.top + other.boxHeight - lowest;
+        return gap < boxHeight * 0.45 && other.boxHeight > boxHeight * 0.6 && other.boxHeight < boxHeight * 1.6 &&
+          drop > -boxHeight * 0.12 && drop < boxHeight * 0.4 && other.top > top - boxHeight * 0.4;
+      });
+    };
+    for (const shape of suspects) {
+      if (isLetter(shape)) continue;
+      const { end } = collect(shape.seed, 2, 3);
       for (let k = 0; k < end; k++) {
         // Den weichen Rand der Linie mitnehmen, fremde Schrift daneben stehen lassen.
         const i = queue[k];

@@ -4324,10 +4324,17 @@ const Store = (() => {
       return !entry.summary || entry.open > 0;
     }
 
+    const SHORT_PAGE = 120; // Wörter
+
     async function readPage(page) {
       const source = await Images.readPixels(await photoOf(page), 8192);
       const frame = textFrame(page), before = page.rotation;
-      const first = await readOnce(page, source, readWords(3, isStopped));
+      let first = await readOnce(page, source, readWords(3, isStopped));
+      // Kurze Seiten sind meist Bons. Dort übersieht die freie Suche oft die Preise am rechten Rand, zeilenweise nicht.
+      if (first.words.length < SHORT_PAGE) {
+        const lined = await readFully(page, source, first.turn, readWords(4, isStopped));
+        if (lined.good >= first.good * 0.8) first = { ...lined, clear: first.clear };
+      }
       const second = await readFully(page, source, first.turn, readWords(6, isStopped), { ...GENTLE_LOOK });
       if (textFrame(page) !== frame || page.rotation !== before) return; // inzwischen neu zugeschnitten, dann gleich noch einmal
       page.reading = { frame, rotation: (before + first.turn) % 4, first: fold(first), second: fold(second) };
@@ -4349,8 +4356,10 @@ const Store = (() => {
       const result = Insight.analyse(["first", "second"].map((key) => pages.map((page) => unfold(page.reading[key]))), { art: chosen, hint: pages[0].kind });
       entry.summary = {
         art: result.art, chosen: Boolean(chosen), sure: result.artSure || Boolean(chosen), letters: result.letters, edits: old.edits || {},
-        fields: result.fields.map((f) => ({ ...f, boxes: f.boxes.map((box) => ({ ...box, page: pages[box.page].id })) }))
+        fields: result.fields.map((f) => ({ ...f, boxes: f.boxes.map((box) => ({ ...box, page: pages[box.page].id })) })),
+        marks: Memo.marksOf(result, pages.map((page) => unfold(page.reading.first).words.map((word) => word.text).join(" ")).join(" "))
       };
+      Memo.suggest(entry.summary);
       if (!entry.titled) entry.name = titleOf(entry.summary) || entry.name;
       if (entry === scan) showName();
     }
@@ -4418,6 +4427,69 @@ const Store = (() => {
     }
 
     return { wake, stop, compute, isRead, isReading: (entry) => working === entry, current: () => now };
+  })();
+
+  /* ---------- Korrektur merken ----------
+   * Wer einen Absender oder Händler verbessert, bekommt bei der nächsten Rechnung desselben Absenders
+   * den richtigen Namen vorgeschlagen. Erkannt wird er an der IBAN, an der Steuernummer oder daran,
+   * dass die App denselben falschen Namen liest. Das Gemerkte liegt verschlüsselt im Tresor.
+   * ---------------------------------------- */
+
+  const Memo = (() => {
+    const NAMES = ["absender", "haendler"];
+    const LIMIT = 500;
+    const plain = (text) => Insight.letters(String(text || ""));
+    const alike = (a, b) => { const x = plain(a), y = plain(b); return x === y || (Math.min(x.length, y.length) > 4 && (x.includes(y) || y.includes(x))); };
+    const nameOf = (summary) => summary.fields.find((f) => NAMES.includes(f.key));
+
+    /** Woran sich der Absender wiedererkennen lässt, das Verlässlichste zuerst. */
+    function marksOf({ fields }, text) {
+      const marks = [];
+      const iban = fields.find((f) => f.key === "iban");
+      if (iban) marks.push(`iban:${String(iban.value).replace(/\s/g, "").toUpperCase()}`);
+      // Stehen mehrere Steuernummern da, kann eine davon die eigene sein.
+      const numbers = new Set([...text.matchAll(/\bDE ?(\d{3}) ?(\d{3}) ?(\d{3})\b(?! ?\d)/g)].map((m) => m[1] + m[2] + m[3]));
+      if (numbers.size === 1) marks.push(`steuer:${[...numbers][0]}`);
+      const name = fields.find((f) => NAMES.includes(f.key));
+      if (name && plain(name.text).length > 3) marks.push(`name:${plain(name.text)}`);
+      return marks;
+    }
+
+    /** Setzt den gemerkten Namen ein. Gelb bleibt er, wenn die IBAN auch jemand anderem gehören könnte. */
+    function suggest(summary) {
+      const known = Safe.learned(), f = nameOf(summary);
+      const mark = (summary.marks || []).find((other) => known[other] && known[other].name);
+      if (!f || !mark || known[mark].name === f.text) return;
+      const { name, read } = known[mark];
+      const isCertain = !mark.startsWith("name:") && (alike(name, f.text) || plain(read) === plain(f.text));
+      Object.assign(f, { read: f.text, text: name, value: name, sure: isCertain, note: "aus deiner Korrektur gemerkt", learned: true });
+    }
+
+    /** Merkt sich die Verbesserung, ein leerer Name vergisst sie wieder. Ergebnis: Hat sich etwas geändert? */
+    async function learn(summary, name) {
+      const f = nameOf(summary), known = { ...Safe.learned() };
+      if (!f || !(summary.marks || []).length) return false;
+      const read = f.read || f.text;
+      if (!name) {
+        const mine = summary.marks.filter((mark) => known[mark]);
+        if (!mine.length) return false;
+        for (const mark of mine) delete known[mark];
+        if (f.learned) { Object.assign(f, { text: read, value: read, sure: false, note: "" }); delete f.learned; delete f.read; }
+      } else {
+        for (const mark of summary.marks) {
+          const old = known[mark];
+          // Dieselbe Nummer bei zwei verschiedenen Absendern: Das ist wohl die eigene, sie taugt nicht zum Erkennen.
+          const isShared = !mark.startsWith("name:") && old && (!old.name || (!alike(old.name, name) && !alike(old.read, read)));
+          delete known[mark];
+          known[mark] = { name: isShared ? "" : name, read };
+        }
+        for (const mark of Object.keys(known).slice(0, -LIMIT)) delete known[mark];
+      }
+      await Safe.saveLearned(known);
+      return true;
+    }
+
+    return { marksOf, suggest, learn, count: () => new Set(Object.values(Safe.learned()).map((entry) => entry.name).filter(Boolean)).size, isName: (key) => NAMES.includes(key) };
   })();
 
   /* ---------- Art und Angaben für die Anzeige ---------- */
@@ -4593,6 +4665,7 @@ const Store = (() => {
         render();
         return;
       }
+      await Safe.loadLearned().catch((error) => console.warn(error));
       try { await loadAll(); } catch (error) { console.error(error); showToast("„Gesichertes“ ließ sich nicht vollständig lesen."); }
       if (!isOpen()) return;
       for (const entry of library.filter((other) => other.vault && other.pages)) saver.schedule(entry);
@@ -4970,6 +5043,13 @@ const Store = (() => {
       if (value) edits[f.key] = value;
       else delete edits[f.key];
       summary.edits = { ...summary.edits, [summary.art]: edits };
+      if (Memo.isName(f.key) && value !== f.text) {
+        try {
+          const done = await Memo.learn(summary, value);
+          if (!isOpen()) return;
+          if (done) showToast(value ? "Gemerkt. Beim nächsten Mal schlägt Flauve diesen Namen vor." : "Vergessen. Hier steht wieder der gelesene Name.");
+        } catch (error) { console.warn(error); }
+      }
       if (!entry.titled) entry.name = titleOf(summary) || entry.name;
       keep(entry);
       render();
@@ -5271,6 +5351,7 @@ const Store = (() => {
       const { hasTouch } = Safe.settings();
       item("safe-settings", "touch").hidden = !canTouch && !hasTouch;
       item("safe-settings", "touch").textContent = hasTouch ? `${touchName} ausschalten` : `Mit ${touchName} öffnen`;
+      item("safe-settings", "forget").hidden = !Memo.count();
       popups.toggle($("safe-settings"), event.currentTarget);
     });
 
@@ -5305,6 +5386,13 @@ const Store = (() => {
           showGate("recovery");
           render();
         } catch (error) { showToast("Das hat nicht geklappt. Der alte Ersatzschlüssel gilt weiter."); }
+      }
+      if (action === "forget") {
+        const before = Safe.learned(), count = Memo.count();
+        try {
+          await Safe.saveLearned({});
+          showToast(count === 1 ? "Eine gemerkte Korrektur gelöscht." : `${count} gemerkte Korrekturen gelöscht.`, "Rückgängig", () => { if (isOpen()) Safe.saveLearned(before).catch((error) => console.warn(error)); });
+        } catch (error) { console.warn(error); showToast("Das hat nicht geklappt."); }
       }
       if (action === "touch") {
         try {

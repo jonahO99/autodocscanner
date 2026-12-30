@@ -13,7 +13,7 @@ await p.click('#safe-art [data-value=bon]');await p.waitForTimeout(300);const f=
 await p.click('#safe-more');await p.click('#safe-menu [data-action=out]');await p.waitForTimeout(2500);console.log('    ',await toast());c=await count();check('zurück verschoben',Object.entries(c).some(([k,v])=>!/gesichert/.test(k)&&/scan/i.test(k)&&v===1)&&Object.entries(c).filter(([k])=>/gesichert\/(scans|pages|photos)/.test(k)).every(([,v])=>v===0),JSON.stringify(c));
 // zwei Fotos, trennen
 await p.setInputFiles('#photos-input',[G.DEV('d004'),G.DEV('d005')]);await t.facts();await p.waitForTimeout(800);await t.shot('t2_zwei');const txt=await p.textContent('#safe-remarks');check('Hinweis zwei Fotos',/2 Fotos/.test(txt),txt);
-await p.locator('#safe-remarks button').last().click();await p.waitForTimeout(3000);check('getrennt',await p.locator('#safe-rows li').count()===2,await p.locator('#safe-rows').innerText());await t.shot('t2_getrennt');
+await p.locator('#safe-remarks button',{hasText:'Einzeln'}).click();await p.waitForTimeout(3000);check('getrennt',await p.locator('#safe-rows li').count()===2,await p.locator('#safe-rows').innerText());await t.shot('t2_getrennt');
 await p.waitForTimeout(6000);console.log('    ',(await p.locator('#safe-rows').innerText()).replace(/\n+/g,' | '));
 await p.locator('#safe-rows button').first().click();await p.waitForTimeout(1200);await p.click('#safe-edit');await p.waitForTimeout(1200);await t.shot('t2_stapel');check('Zuschneiden offen',await p.isVisible('#stack-area'));
 await p.locator('#grid .tile').first().click();await p.waitForTimeout(1500);await t.shot('t2_editor');await p.keyboard.press('Escape');await p.waitForTimeout(500);

@@ -209,7 +209,8 @@ function countLetters(tsv) {
  * words: true liefert dazu jedes Wort mit Lage und Sicherheit, für die Auswertung wichtiger Dokumente.
  * segmentation: Seitenaufteilung von Tesseract. 3 = selbst erkennen, 4 = eine Spalte, 6 = ein Block.
  */
-async function recognize({ image, languages, words = false, segmentation = 3 }) {
+/** Liest ein Bild mit genau diesen Sprachen. */
+async function readWith(languages, { image, words = false, segmentation = 3 }) {
   const tesseract = await prepare(languages);
   tesseract.FS.writeFile("/input", new Uint8Array(image));
   api.SetVariable("tessedit_pageseg_mode", String(segmentation));
@@ -230,12 +231,57 @@ async function recognize({ image, languages, words = false, segmentation = 3 }) 
   return result;
 }
 
+/* ---------- Deutsch zuerst ----------
+ * Liest Tesseract mit mehreren Sprachen zugleich, gewinnt bei Wörtern wie "Rückgabe" oft das englische Modell,
+ * und aus ü wird u. Das deutsche Modell allein liest Umlaute richtig und Englisch ebenso gut. Darum liest es
+ * zuerst allein. Nur wenn der Text weder deutsch noch englisch ist, lesen alle gewählten Sprachen zusammen. */
+
+const COMMON = new Set(("der die das den dem des und oder ist sind war wird werden wurde nicht ein eine einer einem einen mit von vom zu zum zur im in am an auf aus bei für über " +
+  "nach vor bis als auch sich sie wir ihr ihre ihnen unser es er ich haben hat kann können nur noch wenn dass durch um pro je nr datum rechnung betrag summe seite straße " +
+  "vertrag tage monat uhr tel the and of to is are was be for with on at by this that you your we our from or as it not have has will page total date").split(" "));
+
+/** Anteil sehr häufiger deutscher und englischer Wörter. */
+function commonShare(text) {
+  const words = text.toLowerCase().match(/\p{L}{2,}/gu) || [];
+  return { count: words.length, share: words.length ? words.filter((word) => COMMON.has(word)).length / words.length : 0 };
+}
+
+let mixed = false; // Die letzte Seite brauchte alle Sprachen, dann die nächste vermutlich auch.
+
+async function recognize(job) {
+  const { languages } = job;
+  const others = languages.filter((code) => code !== "deu" && code !== "eng");
+  if (languages.length < 2 || !languages.includes("deu")) return readWith(languages, job);
+  if (!others.length) return readWith(["deu"], job);
+  if (mixed) {
+    const all = await readWith(languages, job);
+    const { count, share } = commonShare(all.text);
+    if (count < 12 || share < 0.15) return all;
+    mixed = false;
+    const german = await readWith(["deu"], job);
+    if (german.confidence >= all.confidence - 2) return german;
+    mixed = true;
+    return all;
+  }
+  const german = await readWith(["deu"], job);
+  const { count, share } = commonShare(german.text);
+  // Zu wenig Text oder verdrehtes Bild sagt nichts über die Sprache.
+  if (count < 12 || share >= 0.15 || german.good < 40) return german;
+  const all = await readWith(languages, job);
+  mixed = all.confidence > german.confidence + 2;
+  return mixed ? all : german;
+}
+
 self.onmessage = async (event) => {
   const { id, command, payload } = event.data;
   reportProgress = (value) => self.postMessage({ id, progress: value });
   try {
     if (command === "prepare") {
-      await prepare(payload.languages);
+      // Alle Sprachdaten holen, solange es Internet gibt, und die zuerst gebrauchte Sprache starten.
+      const tesseract = await loadModule();
+      for (const code of payload.languages) await loadLanguage(tesseract, code);
+      mixed = false;
+      await prepare(payload.languages.includes("deu") ? ["deu"] : payload.languages);
       self.postMessage({ id, result: { ok: true } });
     } else {
       self.postMessage({ id, result: await recognize(payload) });

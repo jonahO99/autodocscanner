@@ -1,0 +1,38 @@
+// node wert.js LOESUNGEN LESUNG1,LESUNG2 [-v] [-n regex]: Angaben gegen die Wahrheit, der Sinn zaehlt
+const fs=require('fs'),path=require('path');const a=process.argv;const SRC=process.env.SRC||__dirname+'/../../quellcode/src/auswertung.js',MOD=process.env.MOD||__dirname+'/../../quellcode/src/angabenmodell.js',GEW=process.env.GEW;
+const Insight=new Function((GEW?fs.readFileSync(GEW,'utf8')+fs.readFileSync(MOD,'utf8'):'')+fs.readFileSync(SRC,'utf8')+';return Insight')();
+const V=a.includes('-v'),RE=a.includes('-n')?new RegExp(a[a.indexOf('-n')+1]):/./,NUR=process.env.NUR;const L=a[3].split(',');
+const n=s=>String(s??'').toLowerCase().normalize('NFD').replace(/ß/g,'ss').replace(/[^a-z0-9]/g,'');
+function lev(a,b){const d=[...Array(b.length+1).keys()];for(let i=1;i<=a.length;i++){let p=d[0];d[0]=i;for(let j=1;j<=b.length;j++){const t=d[j];d[j]=Math.min(d[j]+1,d[j-1]+1,p+(a[i-1]!==b[j-1]));p=t}}return d[b.length]}
+const alike=(a,b)=>{a=n(a);b=n(b);if(!a||!b)return false;const s=a.length<b.length?a:b,l=a.length<b.length?b:a;return lev(a,b)<=Math.max(a.length,b.length)*.15||(s.length>=5&&s.length>=l.length*.45&&l.includes(s))};
+const num=(a,b)=>Math.abs(a-b)<.015;
+// Sinn einer Zeitangabe: Dauer in Tagen/Monaten, Stichtag oder Sonderwert
+const W={ein:1,eine:1,einem:1,einen:1,einer:1,eines:1,zwei:2,drei:3,vier:4,funf:5,sechs:6,sieben:7,acht:8,neun:9,zehn:10,elf:11,zwolf:12,vierzehn:14,funfzehn:15,achtzehn:18,zwanzig:20,vierundzwanzig:24,dreisig:30,dreissig:30,sechsunddreissig:36};
+const MO=['jan','feb','mar','apr','mai','jun','jul','aug','sep','okt','nov','dez'];
+function sinn(t){if(t==null)return null;let s=String(t).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/ß/g,'ss');
+ if(/keine ordentliche|ausgeschlossen|keine automatische|^keine|nur mit neuer/.test(s))return 'keine';if(/ohne frist|fristlos|^jederzeit$|^sofort/.test(s))return 'ohnefrist';
+ let q=s.match(/(\d{2})\.(\d{2})\.(\d{4})/);if(q)return q[0];if(/werktag/.test(s)&&/ubernachst/.test(s))return 'M3';if(/vortag/.test(s))return 'T1';if(/jahr (?:zu|fur) jahr/.test(s))return 'M12';if(/monat (?:zu|fur) monat|monatsweise/.test(s))return 'M1';if(/quartal zu quartal|quartalsweise/.test(s))return 'M3';if(/woche zu woche/.test(s))return 'T7';
+ let m=s.match(/(\d+\.?|dritten|ersten)\s*werktag\s*(?:im\s*(\w+)|(?:eines|des|jeden)?)/);if(m)return 'W'+({dritten:3,ersten:1}[m[1]]||parseInt(m[1]))+(m[2]&&MO.includes(m[2].slice(0,3))?m[2].slice(0,3):'');
+ m=s.match(/(?:bis|spatestens|am|zum)[^\d]{0,16}(\d{1,2})\.\s*([a-z]{3,}|\d{1,2}\.)/);if(m&&!/monat|woche|tag/.test(m[2])){const k=/\d/.test(m[2])?MO[parseInt(m[2])-1]:m[2].slice(0,3);if(MO.includes(k))return 'S'+parseInt(m[1])+k}
+ m=s.match(/(?:bis|spatestens)[^\d]{0,14}(\d{1,2})\.\s*(?:tag )?(?:eines|des|jeden)/);if(m)return 'S'+m[1];
+ m=s.match(/(?:bis|spatestens)?\s*(anfang|mitte|ende)\s+([a-z]+)/);if(m&&MO.includes(m[2].slice(0,3)))return 'S'+m[1]+m[2].slice(0,3);
+ if(/halbes jahr|halben jahr|halbjahr/.test(s))return 'M6';if(/viertelj|quartal/.test(s))return 'M3';
+ m=s.match(/(\d+|[a-z]+)\s*(?:volle[nr]?\s|weitere[nrs]?\s|\(\d+\)\s*)*(?:kalender|werk|arbeits|bank)?(tag|woche|monat|jahr|stunde|saison|abend|raten)/);
+ if(m){const z=/\d/.test(m[1])?+m[1]:W[m[1]];if(z)return {tag:'T'+z,woche:'T'+z*7,monat:'M'+z,jahr:'M'+z*12,stunde:'H'+z,saison:'saison',abend:'A'+z,raten:'M'+z}[m[2]]}
+ if(/saison/.test(s))return 'saison';if(/unbefristet|unbestimmt/.test(s))return 'unbefristet';m=s.match(/(\d{2})\.(\d{2})\.(\d{4})/);if(m)return m[0];return n(s)}
+const gleich=(a,b)=>{a=String(a??'');const kl=a.match(/^(.*?)\s*\((.*)\)\s*$/);return gleich1(a,b)||Boolean(kl&&(gleich1(kl[1],b)||gleich1(kl[2],b)))};
+const gleich1=(a,b)=>{const x=sinn(a),y=sinn(b);if(x===y)return true;const p=k=>k==='M1'?['M1','T30','T28','T31']:k==='T14'?['T14']:[k];return p(x).includes(y)&&p(y).includes(x)&&x!=='T28'&&y!=='T28'};
+const S={};let ok=0,N=0;const rec=(id,k,f,w,g)=>{const s=S[k]??={r:0,f:0,x:0,z:0,s:0,sf:0};if(f&&f.sure)s.s++;const say=t=>V&&RE.test(k)&&console.log(id,k,t);
+ if(w==null){if(f){s.z++;if(f.sure)s.sf++;say('ZUVIEL '+f.text+(f.sure?' SICHER':''))}return}if(!f){s.x++;say('FEHLT '+w);return}if(g)s.r++;else{s.f++;if(f.sure)s.sf++;say('FALSCH '+JSON.stringify(f.text)+' statt '+w+(f.sure?' SICHER':''))}};
+for(const w of JSON.parse(fs.readFileSync(a[2]))){if(NUR&&!new RegExp(NUR).test(w.datei))continue;const id=w.datei.slice(0,-4);const F=fs.readdirSync(L[0]).filter(f=>f.startsWith(id+'_foto')).sort();if(!F.length)continue;N++;
+ const R=L.map(d=>F.map(f=>JSON.parse(fs.readFileSync(path.join(d,f)))));const hint=R[0][0].kind;const r=Insight.analyse(R,{hint});if(r.art===w.art)ok++;else if(V)console.log(id,'ART',r.art);
+ const g=Insight.analyse(R,{hint,art:w.art}),f=k=>g.fields.find(x=>x.key===k);const da=k=>f(k);
+ if(w.art==='bon'){rec(id,'bon.haendler',f('haendler'),w.haendler,alike(f('haendler')?.value,w.haendler));rec(id,'bon.datum',f('datum'),w.datum,f('datum')?.value===w.datum);rec(id,'bon.summe',f('summe'),w.summe,num(f('summe')?.value,w.summe));rec(id,'bon.mwst',f('mwst'),w.mwst,num(f('mwst')?.value,w.mwst));const z=f('zahlart');rec(id,'bon.zahlart',z,w.zahlart,z&&(n(z.value).startsWith(n(w.zahlart).slice(0,4))||(/karte|girocard|ec/i.test(z.value)&&/karte|girocard|ec/i.test(w.zahlart))||(/mobil|pay/i.test(z.value)&&/mobil|pay|handy/i.test(w.zahlart))||(/kontaktlos/i.test(z.value)&&/karte|kontaktlos/i.test(w.zahlart))))}
+ if(w.art==='rechnung'){rec(id,'rechnung.absender',f('absender'),w.absender,alike(f('absender')?.value,w.absender));rec(id,'rechnung.nummer',f('nummer'),w.nummer,n(f('nummer')?.value)===n(w.nummer));rec(id,'rechnung.datum',f('datum'),w.datum,f('datum')?.value===w.datum);const b=f('betrag');rec(id,'rechnung.betrag',b,w.betrag_zu_zahlen,b&&num(Math.abs(b.value),Math.abs(w.betrag_zu_zahlen)));const fa=f('faellig');rec(id,'rechnung.faellig',fa&&w.faellig_am==null?null:fa,w.faellig_am,fa?.value===w.faellig_am);rec(id,'rechnung.iban',f('iban'),w.iban,n(f('iban')?.value)===n(w.iban))}
+ if(w.art==='vertrag'){rec(id,'vertrag.titel',f('titel'),w.titel,alike(f('titel')?.value,w.titel));const P=['partei1','partei2','partei3'].map(f).filter(Boolean);w.parteien.slice(0,2).forEach(p=>{const q=P.find(x=>alike(x.value,p));rec(id,'vertrag.partei',q||(P.length>=2?P.find(x=>!w.parteien.some(t=>alike(x.value,t)))||P[0]:null),p,Boolean(q))});rec(id,'vertrag.beginn',f('beginn'),w.beginn,f('beginn')?.value===w.beginn);
+  const l=f('laufzeit'),e=f('ende'),wl=w.laufzeit;const gl=(l&&gleich(l.value,wl))||(e&&sinn(wl)===sinn(e.text))||(l&&gleich(l.value,String(wl).split(',')[0]));rec(id,'vertrag.laufzeit',l||e,wl,gl);
+  const kf=f('kuendigung');rec(id,'vertrag.kuendigung',kf,w.kuendigungsfrist,kf&&gleich(kf.value,w.kuendigungsfrist));const v=f('verlaengerung');const un=/unbefr/.test(w.verlaengerung||'');rec(id,'vertrag.verlaengerung',v&&w.verlaengerung==null&&sinn(v.value)==='keine'?null:v,w.verlaengerung,v&&(un?/unbefr|unbestimmt/.test(v.value):gleich(String(v.value).replace(/^(einmalig )?um (jeweils )?|^danach /,''),String(w.verlaengerung).replace(/^jeweils |^einmalig /,''))));
+  const C=['kosten1','kosten2','kosten3'].map(f).filter(Boolean),q=C.find(x=>num(x.value,w.hauptkosten));rec(id,'vertrag.hauptkosten',q||C[0],w.hauptkosten,Boolean(q))}
+}
+console.log(`Art ${ok}/${N}`);let A=0,B=0,C=0,D=0;for(const [k,s] of Object.entries(S)){const t=s.r+s.f+s.x;A+=s.r;B+=t;C+=s.s;D+=s.sf;console.log(k.padEnd(24),`${s.r}/${t}`.padEnd(7),`${Math.round(100*s.r/t)} %`.padEnd(6),`falsch ${s.f} fehlt ${s.x} zuviel ${s.z} | sicher ${s.s}, davon falsch ${s.sf}`)}console.log(`ANGABEN ${A}/${B} = ${(100*A/B).toFixed(1)} %, sicher ${C}, davon falsch ${D} = ${(100*D/C).toFixed(1)} %`);
+module.exports={sinn};
