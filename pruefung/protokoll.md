@@ -145,7 +145,7 @@ Ursache war das gemeinsame Lesen mit deutschen und englischen Sprachdaten. Die d
 | --- | --- | --- |
 | Art | 45 von 50 | 46 von 50 |
 | Rechnungsbetrag | 8 von 20 | 17 von 20 |
-| Absender | 13 von 20 | 15 von 20 |
+| Absender | 11 von 20 | 15 von 20 |
 | Rechnungsnummer | 12 von 20 | 16 von 20 |
 | Vertragsparteien | 21 von 40 | 29 von 40 |
 | Laufzeit | 1 von 20 | 9 von 20 |
@@ -153,10 +153,10 @@ Ursache war das gemeinsame Lesen mit deutschen und englischen Sprachdaten. Die d
 | Verlängerung | 0 von 12 | 6 von 12 |
 | Bon: Summe | 4 von 10 | 4 von 10 |
 | Bon: MwSt. | 0 von 9 | 0 von 9 |
-| alle Angaben | 184 von 312 (59 %) | 231 von 312 (74 %) |
-| sicher falsch | 15 von 136 (11 %) | 6 von 135 (4,4 %) |
+| alle Angaben | 183 von 312 (59 %) | 231 von 312 (74 %) |
+| sicher falsch | 15 von 135 (11 %) | 6 von 135 (4,4 %) |
 
-Die Zählung wertete zuerst dreimal „Bar“ statt „in bar“ als falsch. Das ist in der Tabelle für beide Stände berichtigt. Ohne Berichtigung: 181 (58,0 %) und 228 (73,1 %), sicher falsch 18 und 9. An der Auswertung selbst wurde nach dem Test nichts geändert.
+Die Zählung wertete zuerst dreimal „Bar“ statt „in bar“ als falsch. Das ist in der Tabelle für beide Stände berichtigt. Ohne Berichtigung: 180 (57,7 %) und 228 (73,1 %), sicher falsch 18 und 9. An der Auswertung selbst wurde nach dem Test nichts geändert.
 
 Die Ziele (85 % je Angabe, 2 % sicher falsch) sind im Endtest verfehlt, nur der Rechnungsbetrag erreicht 85 %. Mit ähnlich gestalteten Dokumenten, die im Training fehlten (Übungsstapel, zwei Hälften), waren es 590 von 625 (94 %) und 0,4 % sicher falsch. Diese Zahl ist geschönt, weil die Regeln an denselben Dokumenten verbessert wurden. Auf einem unabhängig geschriebenen Kontrollsatz mit fremder Gestaltung 452 von 518 (87 %) und 2,2 %, dort wurden nur Schwellen und Bauart nach Gesamtzahlen gewählt.
 
