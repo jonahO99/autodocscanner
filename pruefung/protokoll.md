@@ -123,3 +123,55 @@ Alle Dokumente sind erfunden, gerendert und künstlich fotografiert. Echte Bons 
 Die Sätze sind verschieden schwer und deshalb kein Verlauf. Auf Satz 3 kamen die Regeln vor der ersten Lernrunde auf 252, nach der ersten auf 255 und nach der zweiten auf 259 richtige Angaben. Die Lernrunden brachten also auf Neuem nur wenig, auf den gelernten Sätzen viel (Satz 2 von 70 auf 88 %). Nach der Messung kamen noch kleine Korrekturen für Restbeträge und Probezeiten dazu. Eine unabhängige Messung dieses letzten Standes gibt es nicht.
 
 Stark auf Satz 3: Datum 34 von 34, Fälligkeit 17 von 17, Summe auf Bons 16 von 16, IBAN 15 von 16. Schwach: Absender 12 von 18, Kündigungsfrist 9 von 14, Verlängerung 3 von 6.
+
+# Gesichertes: Umlaute und kleines Modell, 30.12.2026
+
+Alle Dokumente sind erfunden, gerendert und künstlich fotografiert. „Sicher falsch“ heißt: falscher Wert ohne gelbe Markierung.
+
+## Umlaute
+
+Ursache war das gemeinsame Lesen mit deutschen und englischen Sprachdaten. Die deutschen allein lesen auch Englisch ohne Verlust. Auf 50 nie benutzten Dokumenten (770 Wörter mit Umlaut oder ß):
+
+| Lesart | Umlautwörter richtig | übrige Wörter richtig |
+| --- | --- | --- |
+| vorher, deutsch und englisch zusammen | 677 (87,9 %) | 96,4 % |
+| jetzt, deutsch | 763 (99,1 %) | 99,3 % |
+
+## Endtest, einmal, mit eingefrorenem Stand (efbd36d)
+
+50 verschlossene Dokumente, 60 Fotos. Gestaltung und Wortwahl kommen in den Übungsdokumenten nicht vor.
+
+| Angabe | vorher (a981612) | jetzt |
+| --- | --- | --- |
+| Art | 45 von 50 | 46 von 50 |
+| Rechnungsbetrag | 8 von 20 | 17 von 20 |
+| Absender | 13 von 20 | 15 von 20 |
+| Rechnungsnummer | 12 von 20 | 16 von 20 |
+| Vertragsparteien | 21 von 40 | 29 von 40 |
+| Laufzeit | 1 von 20 | 9 von 20 |
+| Kündigungsfrist | 2 von 18 | 7 von 18 |
+| Verlängerung | 0 von 12 | 6 von 12 |
+| Bon: Summe | 4 von 10 | 4 von 10 |
+| Bon: MwSt. | 0 von 9 | 0 von 9 |
+| alle Angaben | 184 von 312 (59 %) | 231 von 312 (74 %) |
+| sicher falsch | 15 von 136 (11 %) | 6 von 135 (4,4 %) |
+
+Die Zählung wertete zuerst dreimal „Bar“ statt „in bar“ als falsch. Das ist in der Tabelle für beide Stände berichtigt. Ohne Berichtigung: 181 (58,0 %) und 228 (73,1 %), sicher falsch 18 und 9. An der Auswertung selbst wurde nach dem Test nichts geändert.
+
+Die Ziele (85 % je Angabe, 2 % sicher falsch) sind im Endtest verfehlt, nur der Rechnungsbetrag erreicht 85 %. Mit ähnlich gestalteten Dokumenten, die im Training fehlten (Übungsstapel, zwei Hälften), waren es 590 von 625 (94 %) und 0,4 % sicher falsch. Diese Zahl ist geschönt, weil die Regeln an denselben Dokumenten verbessert wurden. Auf einem unabhängig geschriebenen Kontrollsatz mit fremder Gestaltung 452 von 518 (87 %) und 2,2 %, dort wurden nur Schwellen und Bauart nach Gesamtzahlen gewählt.
+
+Warum der Endtest schwerer ist: Gelesen wird der Text fast fehlerfrei. Es fehlt das Verstehen von Umschreibungen. „Abgewinkt wird per Brief, 45 Tage müssen bis zum Jahrestag übrig sein“ enthält kein Wort, das Regeln oder Übungssätze kennen. Auf den Bons heißen die Spalten der Steuertabelle „ohne“ und „Anteil“ statt „Netto“ und „MwSt“. Damit fällt die Steuer aus, und die Summenzeile der Tabelle wird für die Endsumme gehalten.
+
+## Was half, was nicht
+
+| Versuch | Ergebnis |
+| --- | --- |
+| Dunkle Briefköpfe und Balken fürs Lesen umkehren | Namen und Summen darin werden lesbar |
+| Kurze Seiten zeilenweise lesen | Bons 88 auf 92 von 97 Angaben, die Preisspalte ging vorher oft verloren |
+| Regeln sammeln, Modell bewertet | Kontrollsatz 80 auf 87 % |
+| Drei Modelle abstimmen lassen | gleiche Trefferzahl, sicher falsch 2,2 statt 2,8 bis 3,8 % |
+| Sicher nur, wenn Regel und Modell genau denselben Namen nennen | falsche sichere Parteien 9 auf 2 |
+| 350 feste Absendernamen im Training | verworfen, das Modell lernte sie auswendig |
+| 220 weitere erfundene Verträge | verworfen, Verlängerung auf dem Kontrollsatz schlechter |
+
+Nicht geprüft: echte Fotos von Papier, Safari, iPad.

@@ -8,6 +8,7 @@ Hier liegt, was für Messungen und Training von Flauve nötig ist. Fotos, Testda
 | `bedienung/gesichertes/` | Bedientests für den verschlüsselten Bereich. Brauchen eigene Beispielfotos. |
 | `messen/angaben.js` | Vergleicht die herausgezogenen Angaben mit der Wahrheit. |
 | `messen/` | Misst, wie oft das Blatt richtig gefunden wird (`m.py`), wie viele Fehler auf „Fertig“ stehen (`fertig.py`) und ob der Rand sauber geschnitten ist (`trim.py`). |
+| `angaben/` | Messen und Trainieren des kleinen Modells für Bons, Rechnungen und Verträge, mit eigener Anleitung. |
 | `training/` | Erzeugt Übungsbilder, trainiert die beiden Modelle und schreibt sie als `weights.js` und `weights_edge.js` heraus. |
 | `protokoll.md` | Was probiert wurde, was half und was verworfen wurde. |
 
