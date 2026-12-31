@@ -23,7 +23,7 @@ const FactModel = (() => {
   // [Grundform, Mehrzahl, Tage, Muster]. Zusammensetzungen wie Vertragsjahr oder Werktag zählen mit.
   const UNITS = [["Tag", "Tage", 1, "[a-z]{0,14}tag(?:e|en|s|es)?|days?"], ["Woche", "Wochen", 7, "[a-z]{0,12}wochen?|weeks?"], ["Vierteljahr", "Vierteljahre", 91, "vierteljahre?s?|[a-z]{0,9}quartal(?:e|en|s)?|[a-z]{0,9}vierteljahre?s?|trimestern?"],
     ["Halbjahr", "Halbjahre", 182, "[a-z]{0,7}halbjahre?s?|semestern?s?|halbe[sn]? (?:[a-z]{0,10})?jahre?s?"], ["Monat", "Monate", 30, "[a-z]{0,9}monat(?:e|en|s|es)?|months?"],
-    ["Jahr", "Jahre", 365, "[a-z]{0,14}jahr(?:e|en|es|s)?|years?"], ["Stunde", "Stunden", 0.04, "stunden?"], ["Saison", "Saisons", 180, "[a-z]{0,9}(?:saison(?:s|en)?|spielzeit(?:en)?|sessione?n?|perioden?|winter|sommer)"]];
+    ["Jahr", "Jahre", 365, "[a-z]{0,14}jahr(?:e|en|es|s)?|years?"], ["Stunde", "Stunden", 0.04, "stunden?"], ["Saison", "Saisons", 180, "[a-z]{0,9}(?:saison(?:s|en)?|spielzeit(?:en)?|sessione?n?|perioden?|winter|sommer)"], ["Nacht", "Nächte", 1, "nachte?"]];
   const UNIT = UNITS.map((u) => u[3]).join("|");
   const FILL = "(?:(?:volle[nrs]?|weitere[nrs]?|ganze[nrs]?|andere[ns]?|neue[ns]?|zweite[ns]?|aufeinanderfolgende[n]?|gleiche[ns]?|consecutive|further)\\s)";
   const SPAN = new RegExp(`(?<![\\w,.-])(${NUMBER})(?:\\s?\\([\\w\\s]{1,24}\\))?[\\s-]+(?:\\(\\d+\\)\\s)?${FILL}{0,2}(${UNIT})(?![a-z])`, "g");
@@ -33,10 +33,11 @@ const FactModel = (() => {
   const LOOSE = new RegExp(`(?<![a-z])(?:das|die|den|der|dem|je|jeweils|jedes|jede[nr]?|naechste[ns]?|weitere[sn]?)\\s(?:jeweils\\s)?(?:folgende[ns]?|nachste[ns]?|kommende[ns]?|anschliesende[ns]?|weitere[ns]?|neue[ns]?)\\s(${UNIT})(?![a-z])`, "g");
   const HALF = /(?<![a-z])(?:quartal|vierteljahr|halbjahr|halbes jahr|halben jahr)(?:e?s)?(?![a-z])/g;
   const ORDINAL = "\\d{1,2}\\.|ersten|zweiten|dritten|vierten|funften|sechsten|zehnten|funfzehnten|zwanzigsten|letzten";
-  const DEADLINES = [new RegExp(`(?<![\\d.])\\d{1,2}\\.\\s?(?:${MONTHS})(?!\\s?\\d{4})(?![a-z])`, "g"),
+  const DEADLINES = [new RegExp(`(?<![\\d.])\\d{1,2}[.,]\\s?(?:${MONTHS})(?!\\s?\\d{4})(?![a-z])`, "g"),
     new RegExp(`(?<![\\d.a-z])(?:${ORDINAL})\\s(?:werk|arbeits|bank|kalender)?tag(?:e?s)?(?:\\s(?:im|des|eines|jeden|dieses)(?:\\s(?:laufenden|jeden|kalender)?\\s?)?(?:\\s?(?:${MONTHS}s?|(?:kalender)?monate?s|(?:kalender)?vierteljahre?s|quartals|semesters))?)?(?![a-z])`, "g"),
     new RegExp(`(?<![\\d.a-z])(?:${ORDINAL})\\s(?:eines|des|jeden|dieses)\\s(?:laufenden\\s|jeden\\s|vor[a-z]*\\s)?(?:kalender)?monate?s(?![a-z])`, "g"),
-    new RegExp(`(?<![a-z])(?:anfang|mitte|ende)\\s(?:des monats\\s)?(?:${MONTHS})(?!\\s?\\d{4})(?![a-z])`, "g"), /(?<![\d.])\d{1,2}\.\s?\d{1,2}\.(?!\s?\d)/g, /(?<![a-z])(?:vortag|vorabend)(?:e?s)?(?![a-z])/g];
+    new RegExp(`(?<![a-z])(?:anfang|mitte|ende)\\s(?:des monats\\s)?(?:${MONTHS})(?!\\s?\\d{4})(?![a-z])`, "g"), /(?<![\d.])\d{1,2}\.\s?\d{1,2}\.(?!\s?\d)/g, /(?<![a-z])(?:vortag|vorabend)(?:e?s)?(?![a-z])/g,
+    /(?<=(?:bis zum|spatestens am) )(?:ersten|funften|zehnten|funfzehnten|zwanzigsten|funfundzwanzigsten)(?=\s?[,.;]|\s(?:ein|bei|vor|schriftlich|gekundigt)(?![a-z]))/g];
 
   /** Alle Zeitspannen und Stichtage: { from, to, kind, count, unit, days, value }. text ist gefaltet (klein, ohne Punkte). */
   function timesIn(folded) {

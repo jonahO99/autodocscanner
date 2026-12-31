@@ -1828,11 +1828,17 @@ const Insight = (() => {
       const partner = notices.find((n) => n !== first && n.index === first.index && (n.kind === "day") !== (first.kind === "day") && n.chance > 0.25);
       const main = first.kind === "day" && partner ? partner : first, day = first.kind === "day" ? first : partner;
       const dayText = ({ s, from, to }) => {
-        const text = pretty(s.text.slice(from, to).replace(/\n/g, " "));
+        const text = pretty(s.text.slice(from, to).replace(/\n/g, " ")).replace(/^(\d{1,2}),/, "$1.");
         return /^(?:vor(?:tag|abend))/i.test(text) ? "bis zum Vortag" : /^(?:anfang|mitte|ende)/i.test(text) ? `bis ${text}` : `bis zum ${text}`;
       };
       let value, to = main.to;
-      if (main.kind === "day") {
+      // "bis zum dritten Werktag im August zum 30. November": vorn der Stichtag, dahinter das Vertragsende.
+      const chain = main.kind === "day" ? notices.filter((n) => Math.abs(n.index - main.index) < 2 && n.kind === "day" && n.chance > 0.25).sort((a, b) => a.s.from + a.from - b.s.from - b.from) : [];
+      const between = (a, b) => (a.index === b.index ? a.s.fold.slice(a.to, b.from) : `${a.s.fold.slice(a.to)} ${b.s.fold.slice(0, b.from)}`);
+      const chained = chain.length > 1 && /^\s*(?:zum|auf den|fur den)\s*$/.test(between(chain[0], chain[1]));
+      if (chained) {
+        value = `${dayText(chain[0])} zum ${pretty(chain[1].s.text.slice(chain[1].from, chain[1].to).replace(/\n/g, " "))}`;
+      } else if (main.kind === "day") {
         const tail = main.s.fold.slice(main.to).match(/^\s*(?:zum|auf den|fur das) (?:ablauf|ende|schluss) (?:des|eines|der) [a-z]+(?: [a-z]*(?:monats|jahres|quartals|vierteljahres))?/);
         value = dayText(main) + (tail ? ` ${pretty(main.s.text.slice(main.to, main.to + tail[0].length).replace(/\n/g, " "))}` : "");
         if (tail) to += tail[0].length;
@@ -1844,7 +1850,7 @@ const Insight = (() => {
         if (raw && raw.length < 60) to += tail[0].length;
       }
       const rival = notices.some((n) => n !== main && n !== day && n.chance > 0.5 && Math.abs(n.days - main.days) > 1.5);
-      notice = { value, chance: rival ? Math.min(main.chance, 0.75) : main.chance, words: wordsOf({ ...main, to }) };
+      notice = { value, chance: rival ? Math.min(main.chance, 0.75) : main.chance, words: chained ? [...wordsOf(chain[0]), ...wordsOf(chain[1])] : wordsOf({ ...main, to }) };
     }
     const free = endings("ohne_frist"), barred = endings("ausgeschlossen");
     const other = best([{ ...free, value: "ohne Frist" }, { ...barred, value: "Ordentliche Kündigung ausgeschlossen" }]);
