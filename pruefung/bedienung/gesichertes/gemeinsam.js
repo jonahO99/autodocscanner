@@ -1,6 +1,6 @@
 // gemeinsame Hilfen für Bedientests
 const http=require('http'),fs=require('fs'),path=require('path');const {chromium}=require('playwright');
-const ROOT=path.resolve(process.argv[2]||path.join(__dirname,'../../..')),PHOTOS=path.resolve(process.argv[3]||'fotos');const T={".html":"text/html",".js":"text/javascript",".gz":"application/gzip",".png":"image/png",".webmanifest":"application/manifest+json"};
+const ROOT=path.resolve(process.argv[2]||path.join(__dirname,'../../..')),PHOTOS=path.resolve(process.argv[3]||'fotos');const T={".html":"text/html",".json":"application/json",".js":"text/javascript",".gz":"application/gzip",".png":"image/png",".webmanifest":"application/manifest+json"};
 exports.DEV=(i,n=1)=>path.join(PHOTOS,`${i}_foto${n}.jpg`);
 exports.start=async(opt={})=>{
  const server=http.createServer((q,r)=>{const f=path.join(ROOT,decodeURIComponent(new URL(q.url,'http://x').pathname).replace(/\/$/,'/index.html'));if(!fs.existsSync(f)){r.writeHead(404).end();return}r.writeHead(200,{'Content-Type':T[path.extname(f)]||'application/octet-stream'});fs.createReadStream(f).pipe(r)});

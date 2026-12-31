@@ -2187,6 +2187,41 @@ const Insight = (() => {
 
   const READERS = { bon: readReceipt, rechnung: readInvoice, vertrag: readContract, anderes: readOther };
 
+  const ORDER = ["titel", "haendler", "absender", "partei1", "partei2", "partei3", "nummer", "datum", "summe", "betrag", "status", "faellig", "skonto", "iban", "mwst", "zahlart", "umtausch",
+      "beginn", "laufzeit", "ende", "kuendigung", "verlaengerung", "probezeit", "kosten1", "kosten2", "kosten3"];
+  // Was zu einer Art gehört. Fehlt etwas davon, sagt die Kurzfassung das ausdrücklich, statt zu schweigen.
+  const EXPECTED = {
+    bon: [{ key: "haendler", label: "Laden" }, { key: "datum", label: "Datum", sign: /\bdatum\b/ }, { key: "summe", label: "Summe", sign: /^\W*(?:summe|gesamt|total|zu zahlen|endbetrag|betrag)\b/ },
+      { key: "mwst", label: "MwSt.", sign: /\b(?:mwst|ust)\b/ }, { key: "zahlart", label: "Bezahlt mit" }],
+    rechnung: [{ key: "absender", label: "Von" }, { key: "nummer", label: "Rechnungsnummer", sign: /rechnungs?[\s-]?(?:nr\b|nummer)/ }, { key: "datum", label: "Rechnungsdatum", sign: /rechnungsdatum/ },
+      { key: "betrag", label: "Betrag", sign: /rechnungsbetrag|gesamtbetrag|zu zahlen/ }, { key: "faellig", label: "Fällig am", sign: /\bfallig\b|zahlbar bis/ }, { key: "iban", label: "IBAN", sign: /\biban\b/ }],
+    vertrag: [{ key: "titel", label: "Vertrag" }, { key: "partei1", label: "Zwischen" }, { key: "beginn", label: "Beginn", sign: /(?:vertrags|miet)?beginn\s*:/ }, { key: "laufzeit", label: "Laufzeit", sign: /laufzeit\s*:/ },
+      { key: "kuendigung", label: "Kündigungsfrist", sign: /kundigungsfrist/ }, { key: "verlaengerung", label: "Verlängert sich", sign: /verlangert sich|verlangerung\s*:/ }, { key: "kosten1", label: "Kosten" }],
+    anderes: []
+  };
+
+  /** Lücken der Kurzfassung: { key, label, unreadable, boxes }. fields wird dabei um unleserliche Werte gekürzt. */
+  function gapsIn(art, fields, results) {
+    const gaps = [], has = (key) => fields.some((f) => f.key === key);
+    // Buchstabensalat zeigt die App nicht als Wert. Klar erkennbare Wörter mit kleinen Lücken bleiben stehen.
+    for (let i = fields.length - 1; i >= 0; i--) {
+      const f = fields[i], names = /^(?:titel|haendler|absender|partei)/.test(f.key);
+      if (f.sure || !f.boxes.length || !(f.clear < (names ? 12 : 25)) || (names && (f.seen || 0) > 1)) continue;
+      gaps.push({ key: f.key, label: f.label, unreadable: true, boxes: f.boxes });
+      fields.splice(i, 1);
+    }
+    const settled = has("status"), open = fields.some((f) => f.key === "laufzeit" && /^unbefristet/.test(f.text)), sale = fields.some((f) => f.key === "titel" && /kauf/i.test(f.text));
+    for (const { key, label } of EXPECTED[art] || []) {
+      if (has(key) || gaps.some((g) => g.key === key)) continue;
+      if (settled && (key === "faellig" || key === "iban")) continue;
+      if ((key === "laufzeit" && has("ende")) || (key === "verlaengerung" && (open || !(has("laufzeit") || has("ende"))))) continue;
+      if (sale && /laufzeit|kuendigung|verlaengerung|beginn/.test(key)) continue;
+      const spot = results.map((r) => r.signs && r.signs[key]).find(Boolean);
+      gaps.push({ key, label, unreadable: Boolean(spot), boxes: spot || [] });
+    }
+    return gaps;
+  }
+
   /** Eine Lesart auswerten. pages: [{ width, height, words }], kind: Art festlegen oder "" = erkennen. */
   function read(source, { art = "", hint = "" } = {}) {
     const pages = source.map((page, number) => ({ ...page, words: page.words.map((word) => ({ ...word, page: number })) }));
@@ -2198,9 +2233,15 @@ const Insight = (() => {
     const context = { rows, flow, pages, currency: currencyOf(flow), title: found.title };
     // Hat jemand die Art von Hand gewählt, zählt nur eine dazu passende Überschrift.
     const fields = READERS[chosen](context).map(({ words, versions, ...rest }) => ({
-      ...rest, ...(versions ? { versions: versions.map(({ words: own, ...v }) => ({ ...v, boxes: placeOf(own, pages) })) } : {}), boxes: placeOf(words, pages), clear: words.length ? Math.min(...words.map((w) => w.sure)) : 0
+      ...rest, ...(versions ? { versions: versions.map(({ words: own, ...v }) => ({ ...v, clear: own.length ? Math.min(...own.map((w) => w.sure)) : 0, boxes: placeOf(own, pages) })) } : {}), boxes: placeOf(words, pages), clear: words.length ? Math.min(...words.map((w) => w.sure)) : 0
     }));
-    return { art: chosen, artSure: found.sure, score: found.score, fields, letters: letters(flow.text).length };
+    // Steht die Beschriftung da, aber kein Wert, ist er vermutlich unlesbar.
+    const signs = {};
+    for (const { key, sign } of EXPECTED[chosen] || []) if (sign && !fields.some((f) => f.key === key)) {
+      const row = rows.find((r) => sign.test(r.fold));
+      if (row) signs[key] = placeOf(row.words.map((w) => ({ ...w, page: row.page })), pages);
+    }
+    return { art: chosen, artSure: found.sure, score: found.score, signs, fields, letters: letters(flow.text).length };
   }
 
   const same = (a, b) => (typeof a === "number" && typeof b === "number" ? near(a, b) : letters(String(a)) === letters(String(b)));
@@ -2216,7 +2257,7 @@ const Insight = (() => {
       if (v.chance > 0.5) group.seen.add(reading);
     }));
     const { top, chance, seen } = best(groups), [{ key, label }] = fields;
-    return { key, label, text: top.text, value: top.value, note: "", boxes: top.boxes, chance, sure: seen.size === readings && chance > SURE[key] && top.legible };
+    return { key, label, text: top.text, value: top.value, note: "", boxes: top.boxes, chance, clear: top.clear, sure: seen.size === readings && chance > SURE[key] && top.legible };
   }
   const SURE = { betrag: 0.9, absender: 0.9, nummer: 0.9 };
 
@@ -2247,8 +2288,7 @@ const Insight = (() => {
     }
     const keys = [];
     for (const r of results) for (const f of r.fields) if (!keys.includes(f.key)) keys.push(f.key);
-    const order = ["titel", "haendler", "absender", "partei1", "partei2", "partei3", "nummer", "datum", "summe", "betrag", "status", "faellig", "skonto", "iban", "mwst", "zahlart", "umtausch",
-      "beginn", "laufzeit", "ende", "kuendigung", "verlaengerung", "probezeit", "kosten1", "kosten2", "kosten3"];
+    const order = ORDER;
     keys.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     const fields = keys.map((key) => {
       const versions = results.map((r) => r.fields.find((f) => f.key === key)).filter(Boolean);
@@ -2264,11 +2304,14 @@ const Insight = (() => {
       const [group] = groups;
       const best = group.find((v) => v.sure) || group[0];
       const agreed = group.length === results.length || (group.length > 1 && group.length >= results.length - 1);
-      return { key, label: best.label, text: best.text, value: best.value, note: best.note, boxes: best.boxes, sure: results.length < 2 ? best.sure : best.sure && (agreed || group.some((v) => v.proof && v.sure)) };
+      return { key, label: best.label, text: best.text, value: best.value, note: best.note, boxes: best.boxes, clear: Math.max(...group.map((v) => v.clear)), seen: group.length, sure: results.length < 2 ? best.sure : best.sure && (agreed || group.some((v) => v.proof && v.sure)) };
     });
+    // Bloß geraten: lieber leer lassen.
+    for (let i = fields.length - 1; i >= 0; i--) if (fields[i].chance < 0.3) fields.splice(i, 1);
     // Zwei Lesarten nennen die Parteien manchmal in anderer Folge: keine doppelt zeigen.
     for (let i = fields.length - 1; i > 0; i--) if (/^partei/.test(fields[i].key) && fields.slice(0, i).some((f) => /^partei/.test(f.key) && (same(f.value, fields[i].value) || letters(f.value).includes(letters(fields[i].value))))) fields.splice(i, 1);
-    return { art: first.art, artSure: results.every((r) => r.artSure), fields, letters: Math.max(...results.map((r) => r.letters)) };
+    const gaps = gapsIn(first.art, fields, results);
+    return { art: first.art, artSure: results.every((r) => r.artSure), fields, gaps, letters: Math.max(...results.map((r) => r.letters)) };
   }
 
   // Sensibles, das kein Bon, keine Rechnung und kein Vertrag ist
@@ -2361,5 +2404,5 @@ const Insight = (() => {
     }).slice(0, 3);
   }
 
-  return { read, analyse, names, sensitive, buildRows, buildFlow, sentencesOf, fold, letters, totalOptions, senderOptions, numberOptions, partyOptions, KINDS };
+  return { ORDER, read, analyse, names, sensitive, buildRows, buildFlow, sentencesOf, fold, letters, totalOptions, senderOptions, numberOptions, partyOptions, KINDS };
 })();

@@ -1,0 +1,14 @@
+Modell für Verträge und Wortliste (sprache.json)
+
+Das Modell wurde für diese App von Grund auf trainiert, nur mit erfundenen Verträgen. Es enthält keine
+fremden Modellgewichte und läuft nur auf dem Gerät.
+
+Wortliste mit Bedeutungen
+  Damit die App Umschreibungen versteht, kennt sie zu rund 400.000 deutschen Wörtern Zahlen, die sagen, welche
+  Wörter ähnlich gebraucht werden. Diese Zahlen stammen aus:
+  Explosion fastText Vectors (cbow, OSCAR Common Crawl + Wikipedia)
+  Urheber: Explosion (https://explosion.ai, https://spacy.io)
+  Lizenz: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/deed.de
+  Bezogen aus dem Paket de_core_news_md 3.7.0 (Paket: MIT-Lizenz, Copyright 2021 ExplosionAI GmbH).
+  Aus dem Paket stammt nur die Wortliste mit ihren Zahlen, nicht das Sprachprogramm.
+  Geändert: Wortliste gekürzt, Zahlen auf 128 je Wort verdichtet und auf 8 Bit gerundet.

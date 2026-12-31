@@ -1,5 +1,5 @@
 # Baut index.html und sw.js der Webversion. Im Ordner quellcode/ aufrufen: bash build.sh [Zielordner]
-# Ohne Angabe ist das Ziel der Ordner darüber, also die Webseite selbst. Dort müssen ocr/ und lang/ liegen.
+# Ohne Angabe ist das Ziel der Ordner darüber, also die Webseite selbst. Dort müssen ocr/, lang/, lizenzen/ und sprache.json liegen.
 python3 -I - "${1:-..}" <<'P'
 import base64,datetime,glob,hashlib,os,re,sys,zoneinfo
 Z=sys.argv[1].rstrip('/')+'/'
@@ -31,11 +31,11 @@ h='''<!DOCTYPE html>
 <link rel="apple-touch-icon" href="icon-180.png">
 <title>Flauve</title>
 <style>
-'''+css+'</style>\n</head>\n<body>\n'+r('body.html')+'\n<script>\n'+r('weights.js')+'\n'+r('weights_edge.js')+'\n'+r('core.js')+'\n'+r('font.js')+'\n'+r('weights_facts.js')+'\n'+r('angabenmodell.js')+'\n'+r('auswertung.js')+'\n'+r('tresor.js')+'\n'+r('app.js')+'</script>\n</body>\n</html>\n'
+'''+css+'</style>\n</head>\n<body>\n'+r('body.html')+'\n<script>\n'+r('weights.js')+'\n'+r('weights_edge.js')+'\n'+r('core.js')+'\n'+r('font.js')+'\n'+r('weights_facts.js')+'\n'+r('satzmodell.js')+'\n'+r('angabenmodell.js')+'\n'+r('auswertung.js')+'\n'+r('tresor.js')+'\n'+r('app.js')+'</script>\n</body>\n</html>\n'
 mb=round(sum(os.path.getsize(f) for f in glob.glob(Z+'lang/*.gz'))/1e6)
 t=datetime.datetime.now(zoneinfo.ZoneInfo('Europe/Berlin'));h=h.replace('@@LANGMB@@',str(mb)).replace('@@STAND@@',t.strftime('%d.%m.%Y, %H:%M'));assert '@@' not in h,re.findall('@@.{20}',h)
 open(Z+'index.html','w',encoding='utf8').write(h)
-v=hashlib.sha256(h.encode()+open(Z+'ocr/worker.js','rb').read()+r('sw.js').encode()).hexdigest()[:10]
-open(Z+'sw.js','w',encoding='utf8').write(r('sw.js').replace('@@VERSION@@',v))
+v=hashlib.sha256(h.encode()+open(Z+'ocr/worker.js','rb').read()+open(Z+'sprache.json','rb').read()+r('sw.js').encode()).hexdigest()[:10]
+open(Z+'sw.js','w',encoding='utf8').write(r('sw.js').replace('@@VERSION@@',v).replace('@@SPRACHE@@',hashlib.sha256(open(Z+'sprache.json','rb').read()).hexdigest()[:10]))
 print(len(h))
 P

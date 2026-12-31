@@ -1936,6 +1936,7 @@ const Store = (() => {
     { name: "Schrift: Source Serif 4", licence: "SIL OFL 1.1", file: "Source-Serif-4-OFL-1.1.txt" },
     { name: "Schriftzug: Unbounded", licence: "SIL OFL 1.1", file: "Unbounded-OFL-1.1.txt" },
     { name: "Schrift in Text-PDFs: Liberation Sans", licence: "SIL OFL 1.1", file: "Schrift-OFL-1.1.txt" },
+    { name: "Wortliste für Verträge", licence: "Explosion Vectors, CC0 1.0, und weitere Quellen", file: "Sprachmodell-Quellen.txt" },
     { name: "Blatterkennung", licence: "selbst trainiert, unter anderem mit Fotos aus Open Images", file: "Blattmodell-Trainingsdaten.txt" }
   ];
 
@@ -4791,6 +4792,7 @@ const Store = (() => {
       entry.summary = {
         art: result.art, chosen: Boolean(chosen), sure: result.artSure || Boolean(chosen), letters: result.letters, edits: old.edits || {},
         fields: result.fields.map((f) => ({ ...f, boxes: f.boxes.map((box) => ({ ...box, page: pages[box.page].id })) })),
+        gaps: result.gaps.map((g) => ({ ...g, boxes: g.boxes.map((box) => ({ ...box, page: pages[box.page].id })) })),
         marks: Memo.marksOf(result, pages.map((page) => unfold(page.reading.first).words.map((word) => word.text).join(" ")).join(" "))
       };
       Memo.suggest(entry.summary);
@@ -4798,7 +4800,15 @@ const Store = (() => {
       if (entry === scan) showName();
     }
 
+    /** Das Satzmodell für Verträge liegt in einer eigenen Datei. Es lädt, während die Seiten gelesen werden. */
+    const loadSentences = () => SentenceModel.load(async () => {
+      const response = await fetch("sprache.json");
+      if (!response.ok) throw new Error(String(response.status));
+      return response.json();
+    });
+
     async function readEntry(entry) {
+      const ready = loadSentences();
       if (!entry.pages) {
         await ensurePages(entry);
         if (entry.pages.some(isOpen)) { pump(); return; } // danach geht es hier weiter
@@ -4810,6 +4820,7 @@ const Store = (() => {
         await readPage(page);
       }
       now = null;
+      await ready;
       if (!safe.isOpen() || waiting.length) return;
       compute(entry);
       if (!entry.summary) entry.unreadable = true;
@@ -4931,7 +4942,14 @@ const Store = (() => {
   const ARTS = { bon: "Bon", rechnung: "Rechnung", vertrag: "Vertrag", anderes: "Anderes" };
   const factsOf = (summary) => {
     const edits = summary.edits[summary.art] || {};
-    return summary.fields.map((f) => (edits[f.key] === undefined ? f : { ...f, text: edits[f.key], sure: true, note: "", edited: true }));
+    // Von Hand ergänzte Lücken zählen wie gelesene Angaben.
+    const added = (summary.gaps || []).filter((g) => edits[g.key] !== undefined).map((g) => ({ ...g, value: edits[g.key] }));
+    return [...summary.fields, ...added].map((f) => (edits[f.key] === undefined ? f : { ...f, text: edits[f.key], sure: true, note: "", edited: true }));
+  };
+  /** Was fehlt: Die App sagt lieber "kein Wert gefunden", als zu raten. */
+  const gapsOf = (summary) => {
+    const edits = summary.edits[summary.art] || {};
+    return (summary.gaps || []).filter((g) => edits[g.key] === undefined).map((g) => ({ ...g, text: "", sure: true, gap: true }));
   };
   const factOf = (summary, key) => { const f = factsOf(summary).find((other) => other.key === key); return f ? f.text : ""; };
 
@@ -5427,7 +5445,7 @@ const Store = (() => {
     /** Zeigt im Scan, wo die gewählte Angabe steht. */
     function markFact(scroll) {
       for (const mark of $("safe-pages").querySelectorAll(".mark")) mark.remove();
-      const f = shown && shown.summary && factsOf(shown.summary).find((other) => other.key === chosenFact);
+      const f = shown && shown.summary && [...factsOf(shown.summary), ...gapsOf(shown.summary)].find((other) => other.key === chosenFact);
       if (!f || !shown.pages) return;
       let first = null;
       for (const box of f.boxes) {
@@ -5436,7 +5454,7 @@ const Store = (() => {
         if (!figure) continue;
         const { x, y, w, h } = placeBox(box, page);
         const mark = document.createElement("span");
-        mark.className = f.sure ? "mark" : "mark unsure";
+        mark.className = f.sure && !f.gap ? "mark" : "mark unsure";
         Object.assign(mark.style, { left: `${x * 100 - 0.8}%`, top: `${y * 100 - 0.5}%`, width: `${w * 100 + 1.6}%`, height: `${h * 100 + 1}%` });
         figure.append(mark);
         first = first || mark;
@@ -5449,17 +5467,20 @@ const Store = (() => {
       const list = $("safe-facts");
       list.textContent = "";
       if (!summary) return;
-      for (const f of factsOf(summary)) {
+      const place = (f) => (Insight.ORDER.includes(f.key) ? Insight.ORDER.indexOf(f.key) : Insight.ORDER.length);
+      for (const f of [...factsOf(summary), ...gapsOf(summary)].sort((a, b) => place(a) - place(b))) {
         const item = document.createElement("li");
+        item.classList.toggle("gap", Boolean(f.gap));
         item.classList.toggle("unsure", !f.sure);
         item.classList.toggle("active", f.key === chosenFact);
         item.innerHTML = '<button type="button" class="fact"><small></small><b></b><em></em></button><button type="button" class="text-button accent" hidden>Ändern</button>';
         const [button, change] = item.children;
         button.children[0].textContent = f.label + (f.sure ? "" : " · unsicher");
-        button.children[1].textContent = f.text;
-        button.children[2].textContent = f.edited ? "von dir geändert" : f.note;
+        button.children[1].textContent = f.gap ? (f.unreadable ? "Nicht lesbar" : "Kein Wert gefunden") : f.text;
+        button.children[2].textContent = f.edited ? "von dir geändert" : f.gap ? "" : f.note;
         button.setAttribute("aria-pressed", String(f.key === chosenFact));
         change.hidden = f.key !== chosenFact;
+        if (f.gap) change.textContent = "Eintragen";
         button.addEventListener("click", () => {
           chosenFact = chosenFact === f.key ? "" : f.key;
           renderFacts(entry);

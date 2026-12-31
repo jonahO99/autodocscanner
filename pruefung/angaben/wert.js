@@ -23,7 +23,7 @@ function sinn(t){if(t==null)return null;let s=String(t).toLowerCase().normalize(
  if(/saison/.test(s))return 'saison';if(/unbefristet|unbestimmt/.test(s))return 'unbefristet';m=s.match(/(\d{2})\.(\d{2})\.(\d{4})/);if(m)return m[0];return n(s)}
 const gleich=(a,b)=>{a=String(a??'');const kl=a.match(/^(.*?)\s*\((.*)\)\s*$/);return gleich1(a,b)||Boolean(kl&&(gleich1(kl[1],b)||gleich1(kl[2],b)))};
 const gleich1=(a,b)=>{const x=sinn(a),y=sinn(b);if(x===y)return true;const p=k=>k==='M1'?['M1','T30','T28','T31']:k==='T14'?['T14']:[k];return p(x).includes(y)&&p(y).includes(x)&&x!=='T28'&&y!=='T28'};
-const S={};let ok=0,N=0;const rec=(id,k,f,w,g)=>{const s=S[k]??={r:0,f:0,x:0,z:0,s:0,sf:0};if(f&&f.sure)s.s++;const say=t=>V&&RE.test(k)&&console.log(id,k,t);
+const S={};let ok=0,N=0;const rec=(id,k,f,w,g)=>{if(f&&process.env.ROH)fs.appendFileSync(process.env.ROH,JSON.stringify([k,Boolean(w!=null&&g),f.sure,f.clear??null,f.chance??null,f.text,id])+'\n');const s=S[k]??={r:0,f:0,x:0,z:0,s:0,sf:0};if(f&&f.sure)s.s++;const say=t=>V&&RE.test(k)&&console.log(id,k,t);
  if(w==null){if(f){s.z++;if(f.sure)s.sf++;say('ZUVIEL '+f.text+(f.sure?' SICHER':''))}return}if(!f){s.x++;say('FEHLT '+w);return}if(g)s.r++;else{s.f++;if(f.sure)s.sf++;say('FALSCH '+JSON.stringify(f.text)+' statt '+w+(f.sure?' SICHER':''))}};
 for(const w of JSON.parse(fs.readFileSync(a[2]))){if(NUR&&!new RegExp(NUR).test(w.datei))continue;const id=w.datei.slice(0,-4);const F=fs.readdirSync(L[0]).filter(f=>f.startsWith(id+'_foto')).sort();if(!F.length)continue;N++;
  const R=L.map(d=>F.map(f=>JSON.parse(fs.readFileSync(path.join(d,f)))));const hint=R[0][0].kind;const r=Insight.analyse(R,{hint});if(r.art===w.art)ok++;else if(V)console.log(id,'ART',r.art);
