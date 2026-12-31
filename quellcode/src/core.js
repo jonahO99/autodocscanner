@@ -2502,6 +2502,27 @@ function createVisionCore() {
    * Ersetzt wird der erste Rahmen nur durch einen deutlich sichereren. Er bleibt als Vorschlag erhalten.
    * check: "same" = beide Blicke einig, "replaced" = zweiter Blick gewinnt, "doubt" = Widerspruch, bitte prüfen.
    */
+  /**
+   * Liegt auf dem Blatt nur ein Gegenstand, etwa eine Schachtel? Dann ist die Fläche ringsum heller als er und
+   * farblos wie Papier, und außerhalb des großen Rahmens geht der Untergrund deutlich anders weiter.
+   */
+  function isObjectOnSheet(rgba, width, height, sheet, object) {
+    if (!object.every((p) => containsPoint(sheet, p))) return false;
+    const tones = { ring: [], object: [], outside: [] }, colors = [];
+    const middle = centerOf(sheet), wide = sheet.map((p) => ({ x: middle.x + (p.x - middle.x) * 1.12, y: middle.y + (p.y - middle.y) * 1.12 }));
+    for (let j = 0; j < 160; j++) for (let i = 0; i < 160; i++) {
+      const p = { x: (i + 0.5) / 160, y: (j + 0.5) / 160 };
+      if (!containsPoint(wide, p)) continue;
+      const at = (Math.floor(p.y * height) * width + Math.floor(p.x * width)) * 4, r = rgba[at], g = rgba[at + 1], b = rgba[at + 2];
+      const place = containsPoint(object, p) ? "object" : containsPoint(sheet, p) ? "ring" : "outside";
+      tones[place].push(0.299 * r + 0.587 * g + 0.114 * b);
+      if (place === "ring") colors.push(Math.max(r, g, b) - Math.min(r, g, b));
+    }
+    if (tones.ring.length < 200 || tones.object.length < 60 || tones.outside.length < 60) return false;
+    const ring = median(tones.ring), similar = tones.ring.filter((v) => Math.abs(v - ring) < 28).length / tones.ring.length;
+    return ring > median(tones.object) + 10 && similar > 0.7 && median(colors) < 34 && Math.abs(ring - median(tones.outside)) > 30;
+  }
+
   function detectThoroughly(rgba, width, height, spread) {
     const first = detectDocument(rgba, width, height, spread);
     const own = frameOf(first);
@@ -2560,6 +2581,12 @@ function createVisionCore() {
       }
     }
     if (!other) return { ...first, check: agree >= 0.85 ? "same" : "doubt" };
+    if (own && size(own) < 0.9 && size(own) < 0.5 * size(other.corners) && size(other.corners) < 0.9 && isObjectOnSheet(rgba, width, height, other.corners, own)) {
+      return { corners: other.corners, pages: [other.corners], suggestions: [[own, ...other.suggestions].slice(0, 3)], confidence: Math.min(Math.max(other.confidence, 0.41), DOUBT), found: true, reason: "", check: "replaced" };
+    }
+    if (first.found && size(own) < 0.9 && size(other.corners) < 0.5 * size(own) && isObjectOnSheet(rgba, width, height, own, other.corners)) {
+      return { ...first, suggestions: [[other.corners, ...(first.suggestions[0] || [])].slice(0, 3)], confidence: Math.min(first.confidence, DOUBT), check: "doubt" };
+    }
 
     const small = isStrong(other) && (!own || size(other.corners) < 0.5 * size(own));
     const better = other.found && size(other.corners) < 0.9 && other.confidence > (first.found ? first.confidence : 0.4) + 0.1;
