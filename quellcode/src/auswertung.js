@@ -690,6 +690,8 @@ const Insight = (() => {
   const PAYEE = /^\W*(?:kontoinhaber(?:in)?|zahlungsempfanger(?:in)?|empfanger(?:in)?|inhaber(?:in)?|inh\.?|geschaftsfuhr\w*|absender(?:in)?|anbieter(?:in)?|aussteller(?:in)?|konto|account holder|payee)\b[.:\s]*/;
 
   /** Alle Textstücke, die der Name des Absenders sein können. */
+  // Beschriftungen und Satzstücke, die nie der Name eines Absenders sind
+  const NO_SENDER = /^(?:aktenzeichen|gesamtbetrag|endbetrag|summe|betrag|datum|kundennummer|seite|position|menge|eheleute|familie|herrn?|frau|konto(?:inhaber)?|leistung(?:szeitraum)?)$|\b(?:im voraus|sollten?|bitte|ihnen|ihren?|wurden?|werden|uberweisen|zahlbar|fallig|monate?)\b/;
   function senderOptions(rows, pages) {
     const usual = middleOf(rows.map((row) => row.h)) || 1, cells = rows.flatMap((row, index) => cellsOf(row).map((cell) => ({ cell, row, index })));
     const options = [], tallest = Math.max(...cells.filter((c) => c.cell.words.some((w) => w.text.length > 3)).map((c) => middleOf(c.cell.words.map((w) => w.h))), 1);
@@ -697,7 +699,7 @@ const Insight = (() => {
     const alignedTo = (cell) => (c) => Math.abs(c.x0 - cell.x0) < usual * 2 || Math.abs(c.x0 + c.x1 - cell.x0 - cell.x1) < usual * 3 || Math.abs(c.x1 - cell.x1) < usual * 1.5;
     const add = (source, text, how) => {
       const value = cleanName(text), key = letters(value);
-      if (key.length < 4 || value.length > 70 || !/[a-z]{3}/.test(fold(value)) || /\d{4}/.test(value.replace(/\b(?:1[6789]|20)\d\d\b/, "")) || amountsIn(text).length || value.split(" ").length > 9 || /^(?:[a-z]+-?)?(?:rechnung|gutschrift|abrechnung|quittung)$/.test(fold(value))) return;
+      if (key.length < 4 || value.length > 70 || !/[a-z]{3}/.test(fold(value)) || /\d{4}/.test(value.replace(/\b(?:1[6789]|20)\d\d\b/, "")) || amountsIn(text).length || value.split(" ").length > 9 || /^(?:[a-z]+-?)?(?:rechnung|gutschrift|abrechnung|quittung)$/.test(fold(value)) || NO_SENDER.test(fold(value))) return;
       if (options.some((o) => o.key === key && o.index === source.index && o.cell === source.cell)) return;
       options.push({ ...source, value, key, how });
     };
