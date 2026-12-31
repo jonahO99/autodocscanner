@@ -1,7 +1,7 @@
 Modell für Verträge und Wortliste (sprache.json)
 
-Das Modell wurde für diese App von Grund auf trainiert, nur mit erfundenen Verträgen. Es enthält keine
-fremden Modellgewichte und läuft nur auf dem Gerät.
+Die drei kleinen Modelle, die gemeinsam abstimmen, wurden für diese App von Grund auf
+trainiert, nur mit erfundenen Verträgen. Sie enthalten keine fremden Modellgewichte und laufen nur auf dem Gerät.
 
 Wortliste mit Bedeutungen
   Damit die App Umschreibungen versteht, kennt sie zu rund 400.000 deutschen Wörtern Zahlen, die sagen, welche

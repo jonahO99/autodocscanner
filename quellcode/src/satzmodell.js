@@ -3,7 +3,7 @@
  * Liest jeden Satz eines Vertrags mit seinen Nachbarn und beurteilt, welche Zeitangabe die Kündigungsfrist, die
  * Laufzeit oder die Verlängerung ist. Eigenes, kleines Modell, nur mit erfundenen Verträgen trainiert. Damit es auch
  * Umschreibungen versteht, kennt es zu rund 400.000 deutschen Wörtern die Bedeutung aus einer freien Wortliste
- * (siehe quellen.md). Gewichte und Wortliste liegen in sprache.json und werden erst bei Bedarf geladen.
+ * (siehe lizenzen/Sprachmodell-Quellen.txt). Gewichte und Wortliste liegen in sprache.json und werden erst bei Bedarf geladen.
  * ===================================================================== */
 const SentenceModel = (() => {
   "use strict";
@@ -37,7 +37,7 @@ const SentenceModel = (() => {
     };
     const models = [];
     for (let m = 0; m < file.modelle; m++) {
-      const net = { E: block(`${m}.E`), H: block(`${m}.H.weight`) };
+      const net = { E: file.plan[`${m}.E`] ? block(`${m}.E`) : models[0].E, H: block(`${m}.H.weight`) };
       for (const name of Object.keys(file.plan)) if (name.startsWith(`${m}.`) && !name.endsWith("~") && !/^\d\.(?:E|H\.weight)$/.test(name)) net[name.slice(2)] = full(name);
       net.width = net.E.width;
       net.layers = Object.keys(net).filter((name) => /^L\.layers\.\d+\.linear1\.weight$/.test(name)).length;

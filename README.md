@@ -31,6 +31,7 @@ Dokumentenscanner für iPad und iPhone, der vollständig auf dem Gerät läuft. 
 | `sw.js` | Speichert die App für den Flugmodus |
 | `ocr/` | Texterkennung (Tesseract als WebAssembly) |
 | `lang/` | Sprachdaten für die Texterkennung |
+| `sprache.json` | Drei kleine eigene Modelle für Verträge und eine freie Wortliste, siehe `lizenzen/Sprachmodell-Quellen.txt` |
 | `lizenzen/` | Lizenzen der verwendeten Fremdbestandteile, auch in der App unter „Über Flauve“ |
 | `quellcode/` | Quelltext, `build.sh` baut daraus `index.html` und `sw.js` |
 | `pruefung/` | Bedientest, Messung und Training, siehe [LIESMICH](pruefung/LIESMICH.md) |

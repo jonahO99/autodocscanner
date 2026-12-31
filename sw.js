@@ -1,15 +1,17 @@
 /* Flauve: hält die App für den Flugmodus auf dem Gerät. */
 "use strict";
 
-const APP_CACHE = "autodocscanner-app-f431f930d3";
+const APP_CACHE = "autodocscanner-app-11eb21aa11";
 const LANGUAGE_CACHE = "autodocscanner-sprachen-1";
 const APP_FILES = [
   "./", "manifest.webmanifest", "icon-180.png", "icon-512.png",
   "ocr/worker.js", "ocr/tesseract-core-simd-lstm.wasm.js",
   // Für "Über Flauve", auch ohne Internet.
   "lizenzen/Texterkennung-Apache-2.0.txt", "lizenzen/Texterkennung-Bibliotheken.txt", "lizenzen/Source-Serif-4-OFL-1.1.txt",
-  "lizenzen/Unbounded-OFL-1.1.txt", "lizenzen/Schrift-OFL-1.1.txt", "lizenzen/Blattmodell-Trainingsdaten.txt"
+  "lizenzen/Unbounded-OFL-1.1.txt", "lizenzen/Schrift-OFL-1.1.txt", "lizenzen/Blattmodell-Trainingsdaten.txt", "lizenzen/Sprachmodell-Quellen.txt"
 ];
+// Eigenes Modell und Wortliste für Verträge in "Gesichertes". Groß, deshalb lädt es nur neu, wenn es sich geändert hat.
+const SENTENCES = "sprache.json?v=5401194ee3";
 const FIRST_LANGUAGES = ["lang/deu.traineddata.gz", "lang/eng.traineddata.gz"];
 
 self.addEventListener("install", (event) => {
@@ -20,6 +22,14 @@ self.addEventListener("install", (event) => {
     const languages = await caches.open(LANGUAGE_CACHE);
     for (const url of FIRST_LANGUAGES) {
       if (!(await languages.match(url))) await languages.add(url);
+    }
+    if (!(await languages.match(SENTENCES))) {
+      const response = await fetch(new Request(SENTENCES, { cache: "reload" }));
+      if (!response.ok) throw new Error(String(response.status));
+      // Die alte Fassung erst löschen, wenn die neue ganz da ist.
+      const blob = await response.blob();
+      await languages.delete("sprache.json", { ignoreSearch: true });
+      await languages.put(SENTENCES, new Response(blob, { headers: { "Content-Type": "application/json" } }));
     }
     // Sofort übernehmen. Sonst wartet die neue Version, bis die App wirklich beendet wurde,
     // und auf dem iPad schläft sie meist nur im Hintergrund.
