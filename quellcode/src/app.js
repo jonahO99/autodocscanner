@@ -686,13 +686,29 @@ const Store = (() => {
         if (record) store.put({ ...record, folder });
       }
     }),
-    markDeleted: (id) => run(["scans"], "readwrite", async (t) => {
+    /** Ändert einzelne Angaben mehrerer Scans: [[Kennung, Angaben], …]. Entweder alle oder keinen. */
+    patch: (list) => run(["scans"], "readwrite", async (t) => {
       const store = t.objectStore("scans");
-      const record = await settled(store.get(id));
-      if (record) store.put({ ...record, deleted: true });
+      for (const [id, changes] of list) {
+        const record = await settled(store.get(id));
+        if (record) store.put({ ...record, ...changes });
+      }
     }),
-    /** Entfernt alles, was zum Scan gehört. Mit keep bleiben die genannten Seiten und ihre Fotos. */
-    clear: (scanId, keep = null) => run(["scans", "pages", "photos"], "readwrite", async (t) => {
+    /** Ein gespeichertes Foto gehört ab jetzt zu einem anderen Scan. */
+    adoptPhoto: (id, scanId) => run(["photos"], "readwrite", async (t) => {
+      const store = t.objectStore("photos");
+      const record = await settled(store.get(id));
+      if (record) store.put({ ...record, scanId });
+    }),
+    /**
+     * Entfernt alles, was zum Scan gehört. Mit keep bleiben die genannten Seiten und ihre Fotos. Mit deletedAt
+     * nur, wenn er noch seit genau dann gelöscht ist und ihn kein anderes Fenster zurückgeholt hat.
+     */
+    clear: (scanId, keep = null, deletedAt = 0) => run(["scans", "pages", "photos"], "readwrite", async (t) => {
+      if (deletedAt) {
+        const record = await settled(t.objectStore("scans").get(scanId));
+        if (record && record.deleted !== deletedAt) return false;
+      }
       if (!keep) t.objectStore("scans").delete(scanId);
       for (const name of ["pages", "photos"]) {
         const store = t.objectStore(name);
@@ -700,6 +716,7 @@ const Store = (() => {
           if (!keep || !keep[name].has(key)) store.delete(key);
         }
       }
+      return true;
     })
   };
 })();
@@ -752,6 +769,11 @@ const Store = (() => {
       created: Date.now(),
       changed: Date.now(),
       exported: 0,        // wann zuletzt ein PDF gesichert wurde
+      restored: 0,        // wann er zuletzt von dort zurückkam, damit das Aufräumen ihn nicht gleich wieder holt
+      deleted: 0,         // seit wann er in "Zuletzt gelöscht" liegt
+      until: 0,           // wann er dort endgültig verschwindet
+      auto: false,        // vom Aufräumen gelöscht, nicht von Hand
+      origin: null,       // einzeln gelöschte Seite: { id, index } im Scan, aus dem sie stammt
       vault,              // liegt in "Gesichertes": verschlüsselt und nur nach dem Entsperren sichtbar
       summary: null,      // Kurzfassung, siehe reader
       look: { ...(basis ? basis.look : vault ? GENTLE_LOOK : DEFAULT_LOOK) },
@@ -1043,7 +1065,8 @@ const Store = (() => {
     }
 
     async function write(target) {
-      if (target.deleted || !target.pages) return;
+      while (target.leaving) await target.leaving; // Gelöschte Seiten zuerst in "Zuletzt gelöscht" ablegen
+      if (target.gone || !target.pages) return;
       // Die zweite Hälfte einer Doppelseite zählt erst, wenn sie fertig erkannt ist.
       const pages = target.pages.filter((page) => page.status !== "working" || page.first !== false);
       if (pages.length === 0 && !target.stored) return;
@@ -1064,6 +1087,7 @@ const Store = (() => {
       const usable = pages.find((page) => page.picture);
       const entry = {
         id: target.id, name: target.name, folder: target.folder, created: target.created, exported: target.exported,
+        deleted: target.deleted || 0, until: target.until || 0, auto: Boolean(target.auto), restored: target.restored || 0, origin: target.origin || null,
         look: { ...target.look }, flatten: target.flatten, spread: target.spread, sized: Boolean(target.sized),
         favorites: (target.favorites || []).filter((f) => pages.some((page) => page.id === f.id)),
         order: pages.map((page) => page.id), count: pages.length,
@@ -1105,7 +1129,7 @@ const Store = (() => {
             toldFull = true;
             // Erst nach dem Einlesen, sonst verdeckt die nächste Meldung diese wichtige.
             whenIdle().then(() => setTimeout(() => showToast(error && error.name === "QuotaExceededError"
-              ? "Der Speicher ist voll. Neue Seiten bleiben nur bis zum Schließen der App."
+              ? `Der Speicher ist voll. Neue Seiten bleiben nur bis zum Schließen der App.${library.some((entry) => entry.deleted) ? " Leerst du „Zuletzt gelöscht“, wird Platz frei." : ""}`
               : "Automatisches Speichern klappt gerade nicht. Bitte wichtige Seiten als PDF sichern."), $("toast").hidden ? 0 : 6800));
           }
           continue;
@@ -1148,6 +1172,29 @@ const Store = (() => {
       tidy(target, pages);
     }
 
+    /**
+     * Ordnet das Foto einer Seite dem Scan zu, in den sie gerade gewechselt ist. Brauchen es noch andere
+     * Seiten, etwa die zweite Hälfte eines Buchs, bekommt sie eine Kopie.
+     */
+    async function adoptPhoto(page) {
+      const { photoId } = page;
+      if (library.some((entry) => entry.pages && entry.pages.some((other) => other !== page && other.photoId === photoId))) {
+        const file = await photoOf(page);
+        page.file = file;
+        page.photoId = newId();
+        return;
+      }
+      await photoJobs.get(photoId);
+      if (savedPhotos.has(photoId)) await storeOf(page.scan).adoptPhoto(photoId, page.scan.id);
+    }
+
+    /** Legt eine eben gelöschte Seite als eigenen Eintrag ab, noch bevor ihr Scan ohne sie gespeichert wird. */
+    async function storeRemoved(entry) {
+      if (!canStore(entry)) return;
+      await adoptPhoto(entry.pages[0]);
+      await write(entry);
+    }
+
     /** Räumt gelöschte Seiten und Fotos endgültig weg. */
     function tidy(target, pages) {
       const keep = { pages: new Set(pages.map((page) => page.id)), photos: new Set(pages.map((page) => page.photoId)) };
@@ -1187,7 +1234,7 @@ const Store = (() => {
       return pages;
     }
 
-    const hasUnsaved = () => safe.hasWaiting() || loadedScans().some((target) => target.pages.length > 0 &&
+    const hasUnsaved = () => safe.hasWaiting() || bin.isBusy() || loadedScans().some((target) => target.pages.length > 0 &&
       (!canStore(target) || (target.vault && !Safe.isLasting()) || target.failed || waiting.has(target) || target.pages.some((page) => page.file)));
 
     // Beim Wechsel in eine andere App kann iPadOS die Seite jederzeit beenden: sofort speichern.
@@ -1201,7 +1248,7 @@ const Store = (() => {
       for (const page of target.pages) { page.savedAs = ""; savedPhotos.delete(page.photoId); }
     }
 
-    return { schedule, flush, release, load, tidy, hasUnsaved, forgetSaved };
+    return { schedule, flush, release, load, tidy, hasUnsaved, forgetSaved, adoptPhoto, storeRemoved };
   })();
 
   /** Lädt die Seiten eines Scans, auch wenn zwei Stellen sie gleichzeitig brauchen, nur einmal. */
@@ -1240,6 +1287,7 @@ const Store = (() => {
     if (vault) shelfView = "safe";
     else if (shelfView === "safe") shelfView = "home";
     library.unshift(scan);
+    if (filter === "trash") filter = "all";
     claim(scan.id);
     if (previous.pages && !previous.pages.some((page) => isOpen(page) || isDirty(page))) saver.release(previous);
     bindScan();
@@ -1261,6 +1309,7 @@ const Store = (() => {
     popups.close();
     selected = null;
     picked = null;
+    bin.stopPicking();
     view = place;
     if (place !== "scan") shelfView = place;
     if (place !== "scan" && place !== "safe") safe.lock(); // Wer den Bereich verlässt, sperrt ihn
@@ -1385,11 +1434,11 @@ const Store = (() => {
   }
 
   /** Benennt Ordner um, turn: alter Pfad → neuer Pfad. Ergebnis macht alles rückgängig. */
-  function remapFolders(turn) {
+  function remapFolders(turn, withDeleted = true) {
     const before = allFolders(), colors = SETTINGS.read("ordnerfarben");
     const changes = new Map(), old = new Map();
-    // Auch gelöschte Scans, die noch zurückgeholt werden können.
-    for (const entry of library) if (!entry.vault && entry.folder && turn(entry.folder) !== entry.folder) {
+    // Gelöschte Scans ziehen beim Umbenennen mit. Fällt ihr Ordner weg, fragt erst das Wiederherstellen nach dem Platz.
+    for (const entry of library) if (!entry.vault && (withDeleted || !entry.deleted) && entry.folder && turn(entry.folder) !== entry.folder) {
       changes.set(entry, turn(entry.folder));
       old.set(entry, entry.folder);
     }
@@ -1415,13 +1464,39 @@ const Store = (() => {
     renderStack();
   }
 
-  /** Löscht nur den Ordner. Was darin liegt, rutscht eine Ebene nach oben. */
-  function removeFolder(folder) {
+  /** Löscht einen Ordner. Liegt etwas darin, fragt die App, was damit geschehen soll. */
+  async function removeFolder(folder) {
     const outer = parentOf(folder);
-    const isEmpty = !library.some((entry) => !entry.vault && !entry.deleted && isWithin(entry.folder, folder)) && foldersIn(folder).length === 0;
-    const undo = remapFolders((other) => (other === folder ? outer : isWithin(other, folder) ? within(outer, other.slice(folder.length + 1)) : other));
+    const inside = () => shownScans().filter((entry) => isWithin(entry.folder, folder));
+    const count = inside().length, below = allFolders().filter((other) => other !== folder && isWithin(other, folder)).length;
+    const isEmpty = count === 0 && below === 0;
+    if (!isEmpty) {
+      const what = [...(count ? [countScans(count)] : []), ...(below ? [below === 1 ? "1 Unterordner" : `${below} Unterordner`] : [])].join(" und ");
+      const loss = lossOf(inside());
+      const answer = await askToChoose(`„${leafOf(folder)}“ löschen`, `Darin ${count + below === 1 ? "liegt" : "liegen"} ${what}.`, [
+        { value: "shell", title: "Nur den Ordner löschen", text: `Der Inhalt liegt danach ${outer ? `in „${leafOf(outer)}“` : "ganz oben"}.` },
+        { value: "all", danger: true, title: "Ordner mit Inhalt löschen", text: (count ? "Alle Scans darin kommen in „Zuletzt gelöscht“." : "Auch die Unterordner verschwinden.") + (loss ? ` ${loss === 1 ? "Ein Favorit ist" : `${loss} Favoriten sind`} dabei.` : "") }
+      ]);
+      if (!answer) return;
+      if (answer === "all") { removeWithContent(folder, inside()); return; }
+    }
+    const undo = remapFolders((other) => (other === folder ? outer : isWithin(other, folder) ? within(outer, other.slice(folder.length + 1)) : other), false);
     renderStack();
     showToast(`Ordner „${leafOf(folder)}“ gelöscht.${isEmpty ? "" : ` Der Inhalt liegt jetzt ${outer ? `in „${leafOf(outer)}“` : "ganz oben"}.`}`, "Rückgängig", undo);
+  }
+
+  function removeWithContent(folder, list) {
+    const before = allFolders(), colors = SETTINGS.read("ordnerfarben");
+    const removed = before.filter((other) => isWithin(other, folder));
+    for (const entry of list) entry.deleted = Date.now(); // sonst hielten sie den Ordner am Leben
+    writeFolders(before.filter((other) => !removed.includes(other)));
+    if (isWithin(folderFilter, folder)) folderFilter = parentOf(folder);
+    bin.put(list);
+    showToast(`Ordner „${leafOf(folder)}“ gelöscht.${list.length ? ` ${countScans(list.length)} ${list.length === 1 ? "liegt" : "liegen"} jetzt in „Zuletzt gelöscht“.` : ""}`, "Rückgängig", () => {
+      writeFolders([...allFolders(), ...removed]);
+      SETTINGS.write("ordnerfarben", colors);
+      bin.restore(list, true);
+    });
   }
 
   // Andere Fenster erfahren von Änderungen erst, wenn sie auch in der Datenbank stehen.
@@ -1517,16 +1592,43 @@ const Store = (() => {
   /** Original und Favorit sind dieselbe Seite. Wer sie löscht, soll das vorher wissen. */
   function confirmLoss(count) {
     if (!count) return Promise.resolve(true);
+    return askToConfirm(count === 1 ? "Auch ein Favorit" : `Auch ${count} Favoriten`, count === 1
+      ? "Favorit und Original sind dieselbe Seite. Wenn du sie löschst, verschwindet sie an beiden Stellen und liegt noch in „Zuletzt gelöscht“."
+      : "Favoriten und Originale sind dieselben Seiten. Wenn du sie löschst, verschwinden sie an beiden Stellen und liegen noch in „Zuletzt gelöscht“.", "Löschen");
+  }
+  function askToConfirm(title, text, label) {
     return new Promise((resolve) => {
       let answer = false;
-      $("confirm-title").textContent = count === 1 ? "Auch ein Favorit" : `Auch ${count} Favoriten`;
-      $("confirm-text").textContent = count === 1 ? "Favorit und Original sind dieselbe Seite. Wenn du sie löschst, verschwindet sie an beiden Stellen."
-        : "Favoriten und Originale sind dieselben Seiten. Wenn du sie löschst, verschwinden sie an beiden Stellen.";
+      $("confirm-title").textContent = title;
+      $("confirm-text").textContent = text;
+      $("confirm-yes").textContent = label;
       $("confirm-yes").onclick = () => { answer = true; $("confirm-dialog").close(); };
       $("confirm-dialog").addEventListener("close", () => resolve(answer), { once: true });
       $("confirm-dialog").showModal();
     });
   }
+  /** Fragt mit mehreren Antworten. choices: [{ value, title, text, danger }]. null = abgebrochen. */
+  function askToChoose(title, text, choices) {
+    return new Promise((resolve) => {
+      let answer = null;
+      $("choice-title").textContent = title;
+      $("choice-text").textContent = text;
+      $("choice-list").replaceChildren(...choices.map((choice) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "choice";
+        button.innerHTML = "<span><b></b><small></small></span>";
+        button.querySelector("b").textContent = choice.title;
+        button.querySelector("b").classList.toggle("danger", Boolean(choice.danger));
+        button.querySelector("small").textContent = choice.text;
+        button.addEventListener("click", () => { answer = choice.value; $("choice-dialog").close(); });
+        return button;
+      }));
+      $("choice-dialog").addEventListener("close", () => resolve(answer), { once: true });
+      $("choice-dialog").showModal();
+    });
+  }
+  $("choice-no").addEventListener("click", () => $("choice-dialog").close());
   $("confirm-no").addEventListener("click", () => $("confirm-dialog").close());
   const lossOf = (entries) => entries.reduce((sum, entry) => sum + (entry.vault ? Number(isFavorite(entry)) : (entry.favorites || []).filter((f) => pageIds(entry).includes(f.id)).length), 0);
 
@@ -1537,6 +1639,7 @@ const Store = (() => {
     all: { title: "Alle Scans", test: () => true, none: ["Noch keine Scans", "Fotografiere ein Blatt oder wähle Fotos aus. Zugeschnitten wird von selbst."] },
     review: { title: "Zu prüfen", test: (entry) => reviewCount(entry) > 0, none: ["Alles geprüft", "Hier stehen Scans, bei denen der Zuschnitt unsicher war."] },
     unsaved: { title: "Ohne PDF", test: (entry) => !isExported(entry), none: ["Alles gesichert", "Von jedem Scan gibt es schon ein PDF."] },
+    trash: { title: "Zuletzt gelöscht", test: () => false, none: ["", ""] }, // zeigt bin
     week: { title: "Diese Woche", test: (entry) => entry.changed >= startOfWeek(), none: ["Diese Woche noch nichts", "Hier stehen Scans, an denen du seit Montag gearbeitet hast."] }
   };
   let filter = "all";        // eine der FILTERS
@@ -1683,11 +1786,11 @@ const Store = (() => {
   const countIn = (folder) => shownScans().filter((entry) => isWithin(entry.folder, folder)).length + (folder === FAVORITES ? shownFavorites().length : 0);
 
   /** Der Unterordner "Gesicherte Favoriten" öffnet sich in "Gesichertes" und nur mit dem Code. */
-  function createSafeTile() {
+  function createSafeTile(name = "Gesicherte Favoriten", open = () => safe.openFavorites()) {
     const item = document.createElement("li");
     item.className = "folder-tile";
-    item.innerHTML = `<button class="folder-open" type="button"><i class="color-favorite"><svg class="icon" aria-hidden="true"><use href="#icon-lock"/></svg></i><span><b>Gesicherte Favoriten</b><small>Nur mit Code</small></span></button>`;
-    item.firstChild.addEventListener("click", () => safe.openFavorites());
+    item.innerHTML = `<button class="folder-open" type="button"><i class="color-favorite"><svg class="icon" aria-hidden="true"><use href="#icon-lock"/></svg></i><span><b>${name}</b><small>Nur mit Code</small></span></button>`;
+    item.firstChild.addEventListener("click", open);
     return item;
   }
 
@@ -1746,8 +1849,9 @@ const Store = (() => {
     $("recent-grid").replaceChildren(...scans.slice(0, 8).map(createCover));
 
     $("sort-button").innerHTML = `<span>Nach </span>${sortedBy() === "name" ? "Name" : "Datum"}`;
-    $("library").classList.toggle("bare", isBare);
+    $("library").classList.toggle("bare", isBare && filter !== "trash" && view !== "safe");
     renderShelf();
+    bin.render();
     renderGreeting();
     showUsage();
   }
@@ -1758,6 +1862,7 @@ const Store = (() => {
 
   /** Die rechte Seite, auch bei jedem Buchstaben im Suchfeld. */
   function renderShelf() {
+    if (filter === "trash") return;
     const matches = matchingScans(), folders = matchingFolders();
     if (picked) for (const entry of [...picked]) if (!matches.includes(entry)) picked.delete(entry);
     const colors = folderColors(allFolders());
@@ -1822,7 +1927,8 @@ const Store = (() => {
     folderFilter = folder;
     $("archive-search").value = "";
     if (!keepPicked) picked = null;
-    $("shelf").scrollTop = 0;
+    bin.stopPicking();
+    $("shelf").scrollTop = $("bin").scrollTop = 0;
     if (isNarrow()) {
       view = "archive";
       shelfView = "archive";
@@ -1992,7 +2098,7 @@ const Store = (() => {
       return;
     }
     $("archive-expiry-row").hidden = false;
-    const bytes = shownScans().reduce((sum, entry) => sum + (entry.bytes || 0), 0);
+    const bytes = library.filter((entry) => !entry.vault).reduce((sum, entry) => sum + (entry.bytes || 0), 0);
     const size = bytes ? `${(bytes / 1048576).toLocaleString("de-DE", { maximumFractionDigits: bytes < 10485760 ? 1 : 0 })} MB ` : "Scans liegen nur ";
     note.textContent = `${size}auf diesem ${DEVICE}, nirgends sonst.`;
   }
@@ -2091,6 +2197,19 @@ const Store = (() => {
     if (action !== "move") { $("ask-input").focus(); $("ask-input").select(); }
   }
 
+  /** Lässt einen vorhandenen Ordner wählen. null = abgebrochen. */
+  function askForPlace() {
+    return new Promise((resolve) => {
+      asked = { kind: "place", resolve };
+      prepareAsking("In welchen Ordner?", "", "");
+      $("ask-field").hidden = true;
+      $("ask-save").hidden = true;
+      showFolderChoices(normalFolders(), "", () => false);
+      $("ask-dialog").showModal();
+      $("ask-dialog").addEventListener("close", () => setTimeout(() => resolve(null), 0), { once: true });
+    });
+  }
+
   function finishFolder(kind, folder, value) {
     if (kind === "create-folder") {
       if (!value) return;
@@ -2130,7 +2249,7 @@ const Store = (() => {
       return;
     }
     $("ask-dialog").close();
-    if (kind === "value") { resolve(value); return; }
+    if (kind === "value" || kind === "place") { resolve(value); return; }
     if (kind.endsWith("-folder")) { finishFolder(kind, folder, isChoice ? value : cleanFolder(value)); return; }
     if (kind === "name") {
       if (!value) return;
@@ -2157,7 +2276,7 @@ const Store = (() => {
     try {
       const store = storeOf(entry);
       const record = (await store.scans()).find((other) => other.id === entry.id);
-      if (record) await store.putScan({ ...record, ...(entry.vault ? { summary: entry.summary, titled: Boolean(entry.titled) } : {}), name: entry.name, folder: entry.folder, favorites: entry.favorites || [], exported: entry.exported, review: entry.review || 0, deleted: Boolean(entry.deleted) });
+      if (record) await store.putScan({ ...record, ...(entry.vault ? { summary: entry.summary, titled: Boolean(entry.titled) } : {}), name: entry.name, folder: entry.folder, favorites: entry.favorites || [], exported: entry.exported, review: entry.review || 0, deleted: entry.deleted || 0, until: entry.until || 0, auto: Boolean(entry.auto), origin: entry.origin || null });
     } catch (error) {
       console.error(error);
       showToast("Die Änderung ließ sich nicht speichern.");
@@ -2170,56 +2289,495 @@ const Store = (() => {
 
   async function removeScans(entries, isConfirmed = false) {
     if (!isConfirmed && !(await confirmLoss(lossOf(entries)))) return;
-    // Der offene Scan bleibt im Arbeitsspeicher, bis das Löschen endgültig ist.
-    for (const entry of entries) entry.deleted = true;
-    if (entries.includes(ownerOf(scan))) {
-      scan = createScan(scan, false);
-      scan.name = freshName();
-      bindScan();
-    }
-    picked = null;
-    renderStack();
-    const timeout = setTimeout(() => entries.forEach(forget), 7000);
-    showToast(entries.length === 1 ? `"${entries[0].name}" gelöscht.` : `${entries.length} Scans gelöscht.`, "Rückgängig", async () => {
-      clearTimeout(timeout);
-      for (const entry of entries) {
-        entry.deleted = false;
-        entry.savedAs = "";
-      }
-      renderStack();
-      pump();
-      for (const entry of entries) await saveEntry(entry);
-    });
-    for (const entry of entries) {
-      if (!entry.pages) await saveEntry(entry);
-      else if (canStore(entry)) storeOf(entry).markDeleted(entry.id).catch((error) => console.warn(error));
-    }
+    bin.put(entries);
+    showToast(entries.length === 1 ? `„${entries[0].name}“ liegt jetzt in „Zuletzt gelöscht“.` : `${entries.length} Scans liegen jetzt in „Zuletzt gelöscht“.`, "Rückgängig", () => bin.restore(entries, true));
   }
 
-  function forget(entry) {
+  /** Entfernt einen Scan endgültig. Ergebnis: false, wenn ihn ein anderes Fenster zurückgeholt hat. */
+  async function forget(entry) {
+    entry.gone = true;
+    goneIds.add(entry.id);
     library = library.filter((other) => other !== entry);
     if (entry.pages) for (const page of entry.pages) {
       if (page.thumbnail) URL.revokeObjectURL(page.thumbnail);
       tiles.delete(page.id);
     }
-    const cover = covers.get(entry.id);
-    if (cover) URL.revokeObjectURL(cover.url);
-    covers.delete(entry.id);
+    dropCover(entry.id);
     for (const id of pageIds(entry)) {
-      const small = covers.get(`favorit-${id}`);
-      if (small) URL.revokeObjectURL(small.url);
-      covers.delete(`favorit-${id}`);
+      dropCover(`favorit-${id}`);
       knownFavorites.delete(id);
     }
-    if (storeOf(entry).isAvailable()) storeOf(entry).clear(entry.id).then(showUsage).catch((error) => console.warn(error));
+    if (!storeOf(entry).isAvailable()) return true;
+    await filing;
+    await saver.flush();
+    const done = await storeOf(entry).clear(entry.id, null, entry.unsaved ? 0 : entry.deleted);
+    if (done === false) goneIds.delete(entry.id);
+    showUsage();
+    return done !== false;
   }
+  const goneIds = new Set(); // endgültig entfernt: Ein gleichzeitiger Abgleich darf sie nicht zurückbringen
+  function dropCover(id) {
+    const cover = covers.get(id);
+    if (cover) URL.revokeObjectURL(cover.url);
+    covers.delete(id);
+  }
+
+  /* ---------- Zuletzt gelöscht ----------
+   * Gelöschte Scans bleiben in ihrer Ablage und tragen in deleted, seit wann sie gelöscht sind. Eine einzeln
+   * gelöschte Seite wird ein eigener Eintrag, der sich in origin merkt, wohin sie gehört. In until steht, wann
+   * die App alles endgültig wegräumt, sobald sie offen ist. Die Frist steht beim Löschen fest: Wer sie später in
+   * den Einstellungen kürzt, verliert dadurch nichts sofort. Was das Aufräumen löscht, liegt im Unterordner auto. Gelöschtes aus "Gesichertes" bleibt verschlüsselt und
+   * zeigt sich nur nach dem Entsperren. Nur Löschen und Ablauf stehen dort als Zeitpunkt offen, damit die Frist auch
+   * ohne Code gilt.
+   * --------------------------------------- */
+
+  const bin = (() => {
+    const USUAL = 3, MOST = 30;   // Tage
+    const DAY = 86400000;
+    let chosen = null;            // Menge ausgewählter Einträge oder null
+    let seen = null;              // Eintrag im Vorschaufenster
+    let menuFor = null;
+    let inAuto = false;           // der Unterordner "Automatisch gelöscht" ist offen
+    let working = 0;
+    let queue = Promise.resolve(); // Ablegen und Wiederherstellen laufen nacheinander
+
+    /** So viele Tage bleibt, was ab jetzt gelöscht wird. */
+    function days() {
+      const wished = Number(SETTINGS.read("papierkorb"));
+      return Number.isInteger(wished) && wished >= 1 && wished <= MOST ? wished : USUAL;
+    }
+    const countDays = (count) => (count === 1 ? "1 Tag" : `${count} Tage`);
+    $("bin-days").innerHTML = Array.from({ length: MOST }, (_, i) => `<option value="${i + 1}">${countDays(i + 1)}</option>`).join("");
+    $("bin-days").value = String(days());
+    $("bin-days").addEventListener("change", (event) => { SETTINGS.write("papierkorb", event.target.value); render(); });
+
+    /** Diese Angaben trägt ein Eintrag, der jetzt gelöscht wird. */
+    const stamp = (now = Date.now()) => ({ deleted: now, until: now + days() * DAY, auto: false });
+    const endOf = (entry) => entry.until || entry.deleted + USUAL * DAY;
+    const isOver = (entry) => entry.deleted > 0 && Date.now() >= endOf(entry);
+    const inVault = () => view === "safe";
+    const isShown = () => (inVault() ? safe.showsTrash() : filter === "trash");
+    const everything = (vault) => library.filter((entry) => Boolean(entry.vault) === vault && entry.deleted && !entry.gone && pageCount(entry) > 0 && !isOver(entry))
+      .sort((a, b) => b.deleted - a.deleted || (a.origin && b.origin ? a.origin.index - b.origin.index : 0));
+    const inFolder = () => inAuto && !inVault();
+    /** Was gerade zu sehen ist. */
+    const entries = () => everything(inVault()).filter((entry) => Boolean(entry.auto) === inFolder());
+    const describe = (entry) => (entry.origin ? `Seite ${entry.origin.index + 1}` : countPages(pageCount(entry)));
+
+    /** Zählt Kalendertage. Am letzten Tag läuft der Scan irgendwann heute ab. */
+    function timeLeft(entry) {
+      const left = Math.min(MOST, Math.round((new Date(endOf(entry)).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / DAY));
+      return left <= 0 ? { text: "Läuft heute ab", isLast: true } : { text: `Noch ${countDays(left)}`, isLast: false };
+    }
+
+    function enqueue(work) {
+      working++;
+      const job = queue.then(work);
+      queue = job.catch((error) => {
+        console.error(error);
+        showToast("Die Änderung ließ sich nicht speichern.");
+      }).finally(() => { working--; });
+      return queue;
+    }
+
+    /** Speichert, was sich an den Einträgen geändert hat, auch wenn ihre Seiten nicht geladen sind. */
+    function keep(list) {
+      filed++;
+      filing = filing.then(async () => {
+        for (const entry of list) if (entry.pages) saver.schedule(entry);
+        await saver.flush();
+        for (const vault of [false, true]) {
+          const others = list.filter((entry) => Boolean(entry.vault) === vault && !entry.pages && canStore(entry));
+          if (others.length) await storeOf(others[0]).patch(others.map((entry) => [entry.id, { deleted: entry.deleted, until: entry.until || 0, auto: Boolean(entry.auto), restored: entry.restored || 0, origin: entry.origin, name: entry.name, folder: entry.folder }]));
+        }
+        for (const entry of list) entry.unsaved = Boolean(entry.pages && entry.failed);
+        tellOthers();
+      }).catch((error) => {
+        console.error(error);
+        for (const entry of list) entry.unsaved = true;
+        showToast("Die Änderung ließ sich nicht speichern.");
+      });
+      return filing;
+    }
+
+    function leaveScan(list) {
+      if (!list.includes(ownerOf(scan))) return;
+      scan = createScan(scan, false);
+      scan.name = freshName();
+      bindScan();
+    }
+
+    /** Legt ganze Scans hierher. */
+    function put(list) {
+      const mark = stamp();
+      for (const entry of list) Object.assign(entry, mark);
+      leaveScan(list);
+      if (list.some((entry) => entry.id === claimed)) unclaim();
+      picked = null;
+      renderStack();
+      enqueue(async () => {
+        await keep(list);
+        for (const entry of list) if (entry.deleted) await saver.release(entry);
+      });
+    }
+
+    /** Legt einzelne Seiten des Scans hierher. removed: [{ page, index }] */
+    function putPages(source, removed) {
+      const mark = stamp();
+      const list = removed.map(({ page, index }) => {
+        const entry = createScan(source, source.vault);
+        const isMine = (f) => f.id === page.id;
+        Object.assign(entry, {
+          name: source.name, titled: source.titled, hinted: source.hinted, folder: source.folder, created: source.created, sized: source.sized,
+          ...mark, origin: { id: source.id, index }, pages: [page], favorites: (source.favorites || []).filter(isMine)
+        });
+        source.favorites = (source.favorites || []).filter((f) => !isMine(f));
+        page.scan = entry;
+        return entry;
+      });
+      source.pages = source.pages.filter((page) => page.scan === source);
+      library.push(...list);
+      filed++;
+      // Läuft neben der Warteschlange: Dort kann gerade etwas auf das Speichern dieses Scans warten.
+      const before = source.leaving;
+      const storing = (async () => {
+        await before;
+        for (const entry of list) {
+          try { await saver.storeRemoved(entry); } catch (error) {
+            console.error(error);
+            entry.unsaved = true;
+            showToast("Die Änderung ließ sich nicht speichern.");
+          }
+        }
+        if (source.leaving === storing) source.leaving = null;
+      })();
+      source.leaving = storing;
+      enqueue(async () => {
+        await storing;
+        tellOthers();
+        for (const entry of list) if (entry.deleted) await saver.release(entry);
+      });
+      return list;
+    }
+
+    const homeOf = (entry) => entry.origin && library.find((other) => other.id === entry.origin.id && !other.deleted && Boolean(other.vault) === Boolean(entry.vault));
+
+    /** Setzt eine Seite wieder in ihren Scan. */
+    async function putBack(entry, source) {
+      const free = source.id === claimed ? () => undefined : await hold(source.id);
+      if (!free) throw new Error("ELSEWHERE");
+      try {
+        await ensurePages(entry);
+        await ensurePages(source);
+        const [page] = entry.pages;
+        if (!page) throw new Error("Seite fehlt");
+        page.scan = source;
+        source.pages.splice(Math.min(entry.origin.index, source.pages.length), 0, page);
+        if (isOpen(page)) source.total = source.pages.filter(isOpen).length;
+        source.favorites = [...(source.favorites || []), ...entry.favorites];
+        if (isUsable(page)) {
+          // Farbe oder Glattziehen kann inzwischen für den ganzen Scan geändert sein.
+          if (page.flatten === null && entry.flatten !== source.flatten) touch(page, true);
+          else if (!page.look && !sameLook(entry.look, source.look)) touch(page, false);
+        }
+        entry.gone = true;
+        entry.pages = [];
+        goneIds.add(entry.id);
+        library = library.filter((other) => other !== entry);
+        dropCover(entry.id);
+        if (canStore(source)) {
+          saver.schedule(source);
+          await saver.flush();
+          // Erst wenn die Seite sicher wieder im Scan steht, verschwindet der Eintrag hier.
+          if (!source.failed) {
+            const { photoId } = page;
+            await saver.adoptPhoto(page);
+            if (page.photoId !== photoId) { saver.schedule(source); await saver.flush(); }
+            await storeOf(source).clear(entry.id);
+          }
+        }
+      } finally { free(); }
+      if (source !== ownerOf(scan) && !source.pages.some((page) => isOpen(page) || isDirty(page))) await saver.release(source);
+    }
+
+    /** Gibt es den Ordner nicht mehr, fragt die App, wohin damit. Ergebnis: false, wenn abgebrochen wurde. */
+    async function findPlaces(list) {
+      const known = allFolders();
+      const lost = list.filter((entry) => {
+        if (entry.vault || !entry.folder || known.includes(entry.folder)) return false;
+        return !homeOf(entry) && !(entry.origin && list.some((other) => other.id === entry.origin.id)); // Seiten gehen in ihren Scan zurück
+      });
+      if (!lost.length) return true;
+      const folders = [...new Set(lost.map((entry) => entry.folder))];
+      const isOne = folders.length === 1, name = leafOf(folders[0]);
+      const who = lost.length === 1 ? "Der Scan" : `${lost.length} Scans`;
+      const answer = await askToChoose(isOne ? `„${name}“ gibt es nicht mehr` : "Ordner gibt es nicht mehr",
+        isOne ? `${who} ${lost.length === 1 ? "lag" : "lagen"} in diesem Ordner. Wohin damit?` : `${who} lagen in ${folders.length} Ordnern, die gelöscht sind. Wohin damit?`, [
+          { value: "new", title: isOne ? "Ordner neu anlegen" : "Ordner neu anlegen", text: isOne ? `„${name}“ entsteht wieder am alten Platz.` : "Alle entstehen wieder am alten Platz." },
+          ...(normalFolders().length ? [{ value: "other", title: "In einen vorhandenen Ordner", text: "Du wählst ihn im nächsten Schritt." }] : []),
+          { value: "loose", title: "Lose in „Alle Scans“", text: "Ohne Ordner." }
+        ]);
+      if (!answer) return false;
+      if (answer === "new") writeFolders([...allFolders(), ...folders]);
+      else {
+        const place = answer === "loose" ? "" : await askForPlace();
+        if (place === null) return false;
+        for (const entry of lost) entry.folder = place;
+      }
+      return true;
+    }
+
+    /** Holt Einträge zurück. isUndo: gleich nach dem Löschen, dann ohne weitere Meldung. */
+    async function restore(list, isUndo = false) {
+      if (!isUndo && !(await findPlaces(list))) return undefined;
+      chosen = null;
+      return enqueue(async () => {
+        const wanted = list.filter((entry) => entry.deleted && !entry.gone);
+        // Zuletzt Gelöschtes zuerst, dann stimmen die alten Plätze der Seiten wieder.
+        const pages = wanted.filter((entry) => entry.origin).sort((a, b) => b.deleted - a.deleted || a.origin.index - b.origin.index);
+        const whole = wanted.filter((entry) => !entry.origin);
+        const before = new Map(wanted.map(({ deleted, until, auto, restored = 0, name, folder, origin }, i) => [wanted[i], { deleted, until, auto, restored, name, folder, origin }]));
+        for (const entry of whole) Object.assign(entry, { deleted: 0, until: 0, auto: false, restored: Date.now() });
+        const homes = new Set();
+        let elsewhere = 0, failed = 0;
+        for (const entry of pages) {
+          const source = homeOf(entry);
+          if (!source) {
+            // Der Scan dazu ist weg: Die Seite wird selbst einer.
+            Object.assign(entry, { deleted: 0, until: 0, auto: false, restored: Date.now(), name: `${entry.name}, Seite ${entry.origin.index + 1}`.slice(0, 80), origin: null });
+            whole.push(entry);
+            continue;
+          }
+          entry.busy = true;
+          try {
+            await putBack(entry, source);
+            homes.add(source);
+          } catch (error) {
+            if (error.message === "ELSEWHERE") elsewhere++;
+            else { console.error(error); failed++; }
+          } finally { entry.busy = false; }
+        }
+        for (const entry of whole) if (entry.folder && !allFolders().includes(entry.folder)) entry.folder = "";
+        if (whole.length) await keep(whole);
+        else tellOthers();
+        // Nicht gespeichert: Dann bleibt es sichtbar hier, sonst liefe die Frist unbemerkt weiter.
+        const unsaved = whole.filter((entry) => entry.unsaved);
+        for (const entry of unsaved) Object.assign(entry, before.get(entry));
+        failed += unsaved.length;
+        renderStack();
+        pump();
+        reader.wake();
+        if (elsewhere || failed) { showToast(elsewhere ? "Der Scan dazu ist in einem anderen Fenster offen. Bitte dort schließen." : "Das ließ sich nicht speichern. Was noch fehlt, liegt weiter in „Zuletzt gelöscht“."); return; }
+        if (isUndo || !wanted.length) return;
+        const [one] = whole;
+        showToast(wanted.length > 1 ? `${wanted.length} wiederhergestellt.`
+          : one ? `„${one.name}“ liegt wieder ${one.vault ? "in „Gesichertes“" : one.folder ? `in „${leafOf(one.folder)}“` : "in „Alle Scans“"}.`
+            : `Die Seite ist wieder in „${[...homes][0].name}“.`);
+      });
+    }
+
+    /** Löscht endgültig, nach Rückfrage. */
+    async function purge(list) {
+      if (!list.length) return;
+      const [one] = list;
+      const isAll = list.length > 1 && list.length === entries().length;
+      const spared = isAll && !inVault() && !inFolder() ? [...(everything(false).some((entry) => entry.auto) ? ["„Automatisch gelöscht“"] : []), ...(Safe.isSetUp() ? ["„Gesicherte Scans“"] : [])] : [];
+      const other = spared.length ? ` ${spared.join(" und ")} ${spared.length === 1 ? "bleibt" : "bleiben"} unberührt.` : "";
+      const sure = await askToConfirm(isAll ? "Alle endgültig löschen?" : "Endgültig löschen?", (list.length === 1
+        ? `${one.origin ? `Seite ${one.origin.index + 1} aus „${one.name}“` : `„${one.name}“`} lässt sich danach nicht mehr wiederherstellen.`
+        : `${list.length} Einträge lassen sich danach nicht mehr wiederherstellen.`) + other, "Endgültig löschen");
+      if (!sure) return;
+      chosen = null;
+      await enqueue(async () => {
+        const wanted = list.filter((entry) => entry.deleted && !entry.gone);
+        let kept = 0;
+        const jobs = wanted.map((entry) => forget(entry));
+        renderStack();
+        for (const job of jobs) if (!(await job)) kept++;
+        tellOthers();
+        if (kept && Store.isAvailable()) { await syncLibrary(); renderStack(); }
+        showToast(kept ? "In einem anderen Fenster wurde etwas davon wiederhergestellt. Das bleibt."
+          : wanted.length === 1 ? "Endgültig gelöscht." : `${wanted.length} endgültig gelöscht.`);
+      });
+    }
+
+    /** Räumt weg, wessen Frist um ist. all: auch in "Gesichertes" sofort nachsehen. */
+    let sweptSafe = 0, shownDay = "";
+    function sweep(all = false) {
+      const over = library.filter((entry) => isOver(entry) && !entry.busy && !entry.gone);
+      for (const entry of over) forget(entry).catch((error) => console.warn(error));
+      const day = new Date().toDateString();
+      if ((over.length || day !== shownDay) && view !== "scan") render(); // auch "Noch 2 Tage" ändert sich um Mitternacht
+      shownDay = day;
+      if (!Safe.isOpen() && (all || Date.now() - sweptSafe > 3600000)) {
+        sweptSafe = Date.now();
+        Safe.sweep(isOver).catch((error) => console.warn(error));
+      }
+    }
+    setInterval(sweep, 60000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) sweep(true); });
+
+    /* ----- Ansicht ----- */
+
+    function createTile(entry) {
+      const item = document.createElement("li");
+      item.className = "cover";
+      item.innerHTML = `
+        <button class="cover-open" type="button"><span class="cover-frame"><img alt="" hidden><i class="blank"></i></span><b></b><span class="cover-date"></span><span class="cover-note"></span>
+          <span class="pick" aria-hidden="true"><svg class="icon small"><use href="#icon-check"/></svg></span></button>
+        <button class="dots" type="button" aria-haspopup="true" aria-expanded="false"><i></i><i></i><i></i></button>`;
+      const url = coverOf(entry), image = item.querySelector("img"), left = timeLeft(entry);
+      image.hidden = !url;
+      if (url) image.src = url;
+      item.querySelector(".blank").hidden = Boolean(url);
+      item.classList.toggle("several", pageCount(entry) > 1);
+      item.querySelector("b").textContent = entry.name;
+      item.querySelector(".cover-date").textContent = describe(entry);
+      item.querySelector(".cover-note").textContent = left.text;
+      item.querySelector(".cover-note").classList.toggle("red", left.isLast);
+      const open = item.querySelector(".cover-open"), dots = item.querySelector(".dots");
+      open.setAttribute("aria-label", `${entry.name}, ${describe(entry)}, ${left.text}`);
+      const mark = () => {
+        const isChosen = Boolean(chosen && chosen.has(entry));
+        item.classList.toggle("chosen", isChosen);
+        if (chosen) open.setAttribute("aria-pressed", String(isChosen));
+      };
+      mark();
+      open.addEventListener("click", () => {
+        if (!chosen) { look(entry); return; }
+        if (!chosen.delete(entry)) chosen.add(entry);
+        mark();
+        renderBars(entries());
+      });
+      dots.setAttribute("aria-label", `Weitere Aktionen für ${entry.name}`);
+      dots.addEventListener("click", () => { menuFor = entry; popups.toggle($("bin-menu"), dots); });
+      return item;
+    }
+
+    function render() {
+      const count = everything(false).length;
+      $("bin-entry").hidden = !count && !Safe.isSetUp() && shownScans().length === 0 && allFolders().length === 1;
+      $("bin-count").textContent = count || "";
+      const active = isShown();
+      const swept = everything(false).filter((entry) => entry.auto).length;
+      if (!swept || !active || inVault()) inAuto = false;
+      $("bin-entry").classList.toggle("active", active || (inVault() && safe.wantsTrash()));
+      $("bin").hidden = !active;
+      $("bin-tools").hidden = true;
+      if (!inVault()) $("shelf").hidden = active;
+      if (!active) {
+        chosen = null;
+        $("bin-grid").textContent = "";
+        if ($("bin-dialog").open) $("bin-dialog").close();
+        return;
+      }
+      const list = entries();
+      if (chosen) for (const entry of [...chosen]) if (!list.includes(entry)) chosen.delete(entry);
+      if (!list.length) chosen = null;
+      if (seen && !list.includes(seen)) $("bin-dialog").close();
+      const isTop = !inVault() && !inAuto;
+      $("bin-tiles").replaceChildren(...(isTop && Safe.isSetUp() ? [createSafeTile("Gesicherte Scans", () => safe.openTrash())] : []), ...(isTop && swept ? [createAutoTile(swept)] : []));
+      $("bin-tiles").hidden = !$("bin-tiles").children.length;
+      $("bin-tiles").inert = Boolean(chosen);
+      $("bin-grid").replaceChildren(...list.map(createTile));
+      $("bin-hint").hidden = !list.length;
+      const isUsual = list.every((entry) => endOf(entry) - entry.deleted === days() * DAY);
+      $("bin-hint").textContent = `${inAuto ? "Hier liegt, was Flauve nach dem Sichern als PDF aufgeräumt hat. " : ""}${isUsual ? `Gelöschtes bleibt ${countDays(days())} hier, danach ist es endgültig weg.` : "Unter jedem Scan steht, wie lange er noch bleibt. Danach ist er endgültig weg."}`;
+      $("bin-none-text").textContent = `Was du löschst, bleibt noch ${countDays(days())} hier und lässt sich zurückholen.`;
+      $("bin-none").hidden = list.length > 0 || Boolean(isTop && swept);
+      $("bin-back").classList.toggle("deep", !isTop);
+      renderBars(list);
+    }
+
+    function createAutoTile(count) {
+      const item = document.createElement("li");
+      item.className = "folder-tile";
+      item.innerHTML = '<button class="folder-open" type="button"><i class="color-auto"><svg class="icon" aria-hidden="true"><use href="#icon-pdf"/></svg></i><span><b>Automatisch gelöscht</b><small></small></span></button>';
+      item.querySelector("small").textContent = countScans(count);
+      item.firstChild.addEventListener("click", () => { inAuto = true; $("bin").scrollTop = 0; render(); });
+      return item;
+    }
+
+    function renderBars(list) {
+      const count = chosen ? chosen.size : 0;
+      $("library").classList.toggle("sorting-out", Boolean(chosen));
+      $("bin-title").textContent = chosen ? (count ? `${count} ausgewählt` : "Auswählen") : inVault() ? "Gesicherte Scans, gelöscht" : inAuto ? "Automatisch gelöscht" : "Zuletzt gelöscht";
+      $("bin-pick").hidden = Boolean(chosen) || !list.length;
+      $("bin-all").hidden = $("bin-done").hidden = !chosen;
+      $("bin-all").textContent = count === list.length ? "Keine" : "Alle";
+      $("bin-tools").hidden = !list.length;
+      $("bin-restore").textContent = chosen ? "Wiederherstellen" : "Alle wiederherstellen";
+      $("bin-remove").textContent = chosen ? "Endgültig löschen" : "Alle löschen";
+      $("bin-restore").disabled = $("bin-remove").disabled = Boolean(chosen) && !count;
+    }
+
+    /** Zeigt, was in einem Eintrag steckt, ohne ihn zurückzuholen. */
+    async function look(entry) {
+      seen = entry;
+      $("bin-name").textContent = entry.name;
+      const end = new Date(endOf(entry));
+      $("bin-until").textContent = `${describe(entry)}. Bleibt bis ${end.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" })}, ${end.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })} Uhr.`;
+      const box = $("bin-pages");
+      const note = document.createElement("p");
+      note.className = "muted";
+      note.textContent = "Wird geladen …";
+      box.replaceChildren(note);
+      $("bin-dialog").showModal();
+      box.scrollTop = 0;
+      try {
+        await ensurePages(entry);
+        if (seen !== entry) return;
+        const pictures = entry.pages.filter((page) => page.thumbnail).map((page) => Object.assign(document.createElement("img"), { src: page.thumbnail, alt: `Seite ${entry.origin ? entry.origin.index + 1 : entry.pages.indexOf(page) + 1}` }));
+        note.textContent = "Dafür gibt es noch keine Vorschau.";
+        box.replaceChildren(...(pictures.length ? pictures : [note]));
+      } catch (error) {
+        console.warn(error);
+        note.textContent = "Die Vorschau ließ sich nicht laden.";
+      }
+    }
+    $("bin-dialog").addEventListener("close", () => {
+      const entry = seen;
+      seen = null;
+      $("bin-pages").textContent = $("bin-name").textContent = $("bin-until").textContent = "";
+      if (entry && entry.deleted && !entry.gone) enqueue(() => (entry.deleted && !entry.gone ? saver.release(entry) : undefined));
+    });
+    const fromWindow = (work) => () => { const entry = seen; $("bin-dialog").close(); if (entry) work([entry]); };
+    $("bin-close").addEventListener("click", () => $("bin-dialog").close());
+    $("bin-dialog-restore").addEventListener("click", fromWindow((list) => restore(list)));
+    $("bin-dialog-remove").addEventListener("click", fromWindow((list) => purge(list)));
+
+    $("bin-entry").addEventListener("click", () => { inAuto = false; showScans("trash"); });
+    $("bin-back").addEventListener("click", () => {
+      if (inVault() || inAuto) { inAuto = false; showScans("trash"); return; }
+      showScans("all");
+      goTo("home");
+    });
+    const pick = (list) => { chosen = list && new Set(list); render(); };
+    $("bin-pick").addEventListener("click", () => pick([]));
+    $("bin-done").addEventListener("click", () => pick(null));
+    $("bin-all").addEventListener("click", () => pick(chosen.size === entries().length ? [] : entries()));
+    $("bin-restore").addEventListener("click", () => restore(chosen ? [...chosen] : entries()));
+    $("bin-remove").addEventListener("click", () => purge(chosen ? [...chosen] : entries()));
+    $("bin-menu").addEventListener("click", (event) => {
+      const button = event.target.closest("button");
+      if (!button || !menuFor) return;
+      popups.close(true);
+      if (button.dataset.action === "restore") restore([menuFor]);
+      if (button.dataset.action === "select") pick([menuFor]);
+      if (button.dataset.action === "remove") purge([menuFor]);
+    });
+
+    return {
+      put, putPages, restore, render, sweep, isOver, stamp, leaveScan, isBusy: () => working > 0, settled: () => queue, stopPicking: () => { chosen = null; }
+    };
+  })();
 
   function markExported() {
     scan.exported = Date.now() + 1000; // kurz danach fällige Speicherläufe zählen nicht als Änderung
     saver.schedule(scan);
   }
 
-  /** Löscht nach der gewählten Frist nur Scans, die unverändert als PDF gesichert sind. */
+  /** Legt nach der gewählten Frist nur Scans, die unverändert als PDF gesichert sind, in "Zuletzt gelöscht". */
   const EXPIRY = { 0: "Nie", 30: "Nach 30 Tagen", 90: "Nach 90 Tagen", 365: "Nach 1 Jahr" };
   $("archive-expiry").innerHTML = Object.entries(EXPIRY).map(([days, label]) => `<option value="${days}">${label}</option>`).join("");
   $("archive-expiry").value = EXPIRY[SETTINGS.read("frist")] ? SETTINGS.read("frist") : "0";
@@ -2229,29 +2787,39 @@ const Store = (() => {
   async function syncLibrary(atStart = false) {
     const days = atStart ? Number(SETTINGS.read("frist")) || 0 : 0;
     await filing;
-    const before = filed;
+    const before = filed, cleared = [];
     const records = new Map((await Store.scans()).map((record) => [record.id, record]));
     for (const [id, record] of records) {
-      const expired = days > 0 && isExported(record) && record.changed < Date.now() - days * 86400000 && !(record.favorites || []).length;
-      if (atStart && (record.deleted || !record.count || expired)) {
-        Store.clear(id).catch((error) => console.warn(error));
+      const expired = days > 0 && isExported(record) && Math.max(record.changed, record.restored || 0) < Date.now() - days * 86400000 && !(record.favorites || []).length;
+      if (goneIds.has(id)) { records.delete(id); continue; }
+      // true stammt aus älteren Versionen ohne "Zuletzt gelöscht" und heißt endgültig.
+      if (record.deleted === true || !record.count || bin.isOver(record)) {
+        const known = library.find((entry) => entry.id === id);
+        if (atStart || (bin.isOver(record) && !(known && known.busy))) Store.clear(id, null, record.deleted || 0).catch((error) => console.warn(error));
         records.delete(id);
         continue;
+      }
+      if (atStart && expired && !record.deleted) {
+        const mark = { ...bin.stamp(), auto: true };
+        Object.assign(record, mark);
+        cleared.push([id, mark]);
       }
       const known = library.find((entry) => entry.id === id);
-      if (known && known.pages && filed === before && !record.deleted) known.folder = record.folder || ""; // ein anderes Fenster hat Ordner geändert
-      if (known && (known.pages || known.deleted)) continue;
-      if (record.deleted || !record.count) {
-        records.delete(id);
+      if (known && (known.vault || filed !== before)) continue; // zieht gerade um oder wurde eben erst hier geändert
+      if (known && known.pages) { // ein anderes Fenster hat Ordner geändert, gelöscht oder zurückgeholt
+        known.folder = record.folder || "";
+        if (known === ownerOf(scan) && view === "scan") continue;
+        Object.assign(known, { deleted: record.deleted || 0, until: record.until || 0, auto: Boolean(record.auto) });
+        if (known.deleted) bin.leaveScan([known]);
         continue;
       }
-      if (known && filed !== before) record.folder = known.folder; // eben erst hier geändert
       const cover = known && known.changed === record.changed && known.cover ? known.cover
         : record.cover ? new Blob([record.cover], { type: "image/jpeg" }) : null;
       if (known) Object.assign(known, record, { cover });
       else library.push({ ...createScan(), ...record, pages: null, stored: true, cover });
     }
-    library = library.filter((entry) => entry.vault || entry.pages || entry.deleted || records.has(entry.id));
+    library = library.filter((entry) => entry.vault || entry.pages || records.has(entry.id) || filed !== before);
+    if (cleared.length) await Store.patch(cleared);
   }
 
   async function startLibrary() {
@@ -2271,7 +2839,7 @@ const Store = (() => {
     // War zuletzt ein Scan offen, geht es dort weiter.
     let last = null;
     try { last = JSON.parse(openLastTime || "null"); } catch (error) { /* unlesbar, dann eben die Startseite */ }
-    const entry = Array.isArray(last) && Date.now() - last[1] < 12 * 3600000 && library.find((other) => other.id === last[0]);
+    const entry = Array.isArray(last) && Date.now() - last[1] < 12 * 3600000 && library.find((other) => other.id === last[0] && !other.deleted);
     if (entry && view === "home" && scan.pages.length === 0) await openScan(entry, true);
     if (view !== "scan") renderStack();
     countReviews().catch((error) => console.warn(error));
@@ -2859,23 +3427,18 @@ const Store = (() => {
     touch(page, true);
   }
 
-  /** Löscht Seiten. "Rückgängig" setzt sie wieder an ihre alten Plätze. */
+  /** Löscht Seiten. "Rückgängig" oder "Zuletzt gelöscht" setzt sie wieder an ihre alten Plätze. */
   async function deletePages(list) {
     if (!(await confirmLoss(list.filter((page) => isFavorite(page.scan, page.id)).length))) return;
     const removed = scan.pages.map((page, index) => ({ page, index })).filter(({ page }) => list.includes(page));
     if (removed.length === 0) return;
-    scan.total -= removed.filter(({ page }) => isOpen(page)).length;
-    scan.pages = scan.pages.filter((page) => !list.includes(page));
+    // Ohne Seiten bleibt kein Scan übrig, dann wandert er als Ganzes.
+    if (removed.length === scan.pages.length) { removeScans([scan], true); return; }
+    const source = scan;
+    source.total -= removed.filter(({ page }) => isOpen(page)).length;
+    const entries = bin.putPages(source, removed);
     renderStack();
-    showToast(removed.length === 1 ? `Seite ${removed[0].index + 1} gelöscht.` : `${removed.length} Seiten gelöscht.`, "Rückgängig", () => {
-      const open = removed.filter(({ page }) => isOpen(page)).length;
-      if (open && !scan.pages.some(isOpen)) scan.total = 0;
-      scan.total += open;
-      for (const { page, index } of removed) scan.pages.splice(Math.min(index, scan.pages.length), 0, page);
-      view = "scan";
-      renderStack();
-      pump();
-    });
+    showToast(removed.length === 1 ? `Seite ${removed[0].index + 1} liegt jetzt in „Zuletzt gelöscht“.` : `${removed.length} Seiten liegen jetzt in „Zuletzt gelöscht“.`, "Rückgängig", () => bin.restore(entries, true));
   }
 
   /* ---------- 7.6b Mehrere Seiten auswählen und mit dem Finger sortieren ---------- */
@@ -5026,10 +5589,10 @@ const Store = (() => {
       (async () => {
         await stopped;
         while (moving) await moving;
+        await bin.settled();
         await whenVaultIdle();
         await saver.flush();
         for (const entry of library.filter((other) => other.vault)) {
-          if (entry.deleted) { forget(entry); continue; }
           if (entry.pages) await saver.release(entry);
           // Nicht gespeichert: bleibt verborgen im Arbeitsspeicher, nach dem Entsperren gibt es einen neuen Versuch.
           if (entry.pages && entry.pages.length && (entry.failed || !entry.stored || entry.pages.some((page) => page.file))) continue;
@@ -5094,11 +5657,12 @@ const Store = (() => {
       await Safe.connect(lasting);
       gate = "";
       render();
+      bin.sweep(true);
     }
 
     async function loadAll() {
       for (const record of await Safe.scans()) {
-        if (record.deleted || !record.count) { Safe.clear(record.id).catch((error) => console.warn(error)); continue; }
+        if (record.deleted === true || !record.count || bin.isOver(record)) { Safe.clear(record.id).catch((error) => console.warn(error)); continue; }
         // Beendet mitten im Verschieben: Der Scan liegt in beiden Ablagen. Die jüngere Fassung bleibt.
         const twin = library.find((entry) => entry.id === record.id && !entry.vault);
         if (twin) {
@@ -5154,7 +5718,7 @@ const Store = (() => {
         newcode: ["Neuer Code", "Der alte Code gilt danach nicht mehr.", "Weiter"],
         newrepeat: ["Neuen Code wiederholen", "Zur Sicherheit noch einmal.", "Speichern"],
         recovery: ["Dein Ersatzschlüssel", "Schreib ihn auf und leg ihn getrennt vom Gerät ab. Er öffnet „Gesichertes“, falls du den Code vergisst, und wird nur jetzt gezeigt.", "Ich habe ihn notiert"],
-        code: ["„Gesichertes“ ist gesperrt", waitingFiles.length ? "Deine Fotos warten. Nach dem Entsperren geht es weiter." : afterwards ? "Zum Verschieben bitte zuerst entsperren." : "", "Entsperren"],
+        code: ["„Gesichertes“ ist gesperrt", waitingFiles.length ? "Deine Fotos warten. Nach dem Entsperren geht es weiter." : afterwards ? "Zum Verschieben bitte zuerst entsperren." : kind === "trash" ? "Auch gelöschte Scans von hier zeigen sich nur mit deinem Code." : "", "Entsperren"],
         rescue: ["Ersatzschlüssel eingeben", "24 Zeichen, die Striche sind egal. Danach wählst du einen neuen Code.", "Weiter"]
       }[gate];
       $("gate-title").textContent = texts[0];
@@ -5349,6 +5913,7 @@ const Store = (() => {
     async function show(entry) {
       if (!isOpen()) return;
       popups.close();
+      if (kind === "trash") kind = "all";
       shown = entry;
       chosenFact = "";
       render();
@@ -5628,11 +6193,23 @@ const Store = (() => {
       if (gate !== "code" || !$("gate-code").value) showGate(Safe.isSetUp() ? "code" : "create");
     }
 
+    /** Einzeln gelöschte Seiten sollen nicht ungeschützt liegen bleiben, wenn ihr Scan hierher zieht. */
+    async function followIn(entry) {
+      for (const page of library.filter((other) => !other.vault && other.deleted && !other.gone && other.origin && other.origin.id === entry.id)) {
+        const { folder } = page;
+        try {
+          await relocate(page, true, () => { page.folder = ""; }, () => { page.folder = folder; });
+          await saver.release(page);
+        } catch (error) { console.warn(error); }
+      }
+    }
+
     /** Verschiebt normale Scans hierher. Ist gesperrt oder noch nichts eingerichtet, geht es danach weiter. */
     function moveIn(list) {
       const wanted = list.filter((entry) => !entry.vault && !entry.deleted);
       if (!wanted.length) return;
       const job = () => move(async () => {
+        await bin.settled();
         let done = 0;
         try {
           for (const entry of wanted) {
@@ -5650,6 +6227,7 @@ const Store = (() => {
                 Object.assign(entry, { look, folder, titled });
               });
               done++;
+              await followIn(entry);
             } finally { free(); }
           }
           if (isOpen() && view === "safe") {
@@ -5748,13 +6326,14 @@ const Store = (() => {
 
     function render() {
       const active = view === "safe";
-      $("safe").hidden = !active;
+      $("safe").hidden = !active || showsTrash();
       $("shelf").hidden = active;
-      $("safe-entry").classList.toggle("active", active);
+      $("safe-entry").classList.toggle("active", active && kind !== "trash");
+      bin.render();
       $("text-button").textContent = "Text erkennen";
       renderSafeEntry();
-      if (!active) return;
-      const open = isOpen() && !["recovery", "newcode", "newrepeat"].includes(gate);
+      if (!active || showsTrash()) return;
+      const open = isInside();
       if (shown && (shown.deleted || !entries().includes(shown))) shown = null;
       $("safe-title").textContent = open && shown ? shown.name : "Gesichertes";
       $("safe-lock").hidden = !open || Boolean(shown);
@@ -5785,6 +6364,10 @@ const Store = (() => {
       else renderList();
     }
 
+    const isInside = () => isOpen() && !["recovery", "newcode", "newrepeat"].includes(gate);
+    /** Gelöschtes von hier zeigt bin, aber erst nach dem Entsperren. */
+    const showsTrash = () => view === "safe" && kind === "trash" && !shown && isInside();
+
     function update(entry) {
       if (view !== "safe" || !isOpen()) return;
       if (!shown || shown === entry) render();
@@ -5798,9 +6381,18 @@ const Store = (() => {
       goTo("safe");
     }
 
+    /** Der gesicherte Teil von "Zuletzt gelöscht". */
+    function openTrash() {
+      afterwards = null;
+      gate = isOpen() ? gate : "";
+      kind = "trash";
+      goTo("safe");
+    }
+
     $("safe-entry").addEventListener("click", () => { kind = "all"; afterwards = null; gate = isOpen() ? gate : ""; if (view === "safe" && shown) { hide(); return; } goTo("safe"); });
     $("safe-back").addEventListener("click", () => {
       if (isOpen() && shown) hide();
+      else if (kind === "trash") showScans("trash");
       else { showScans("all"); goTo("home"); }
     });
     $("safe-lock").addEventListener("click", lock);
@@ -5889,7 +6481,7 @@ const Store = (() => {
 
     Safe.canUseTouch().then((possible) => { canTouch = possible; if (gate === "code" && view === "safe") showGate("code"); });
 
-    return { isOpen, isShown, isAwaited: () => awaited, mark, keepFiles, hasWaiting: () => waitingFiles.length > 0, connect, lock, render, update, show, moveIn, entries, openFavorites };
+    return { isOpen, isShown, isAwaited: () => awaited, mark, keepFiles, hasWaiting: () => waitingFiles.length > 0, connect, lock, render, update, show, moveIn, entries, openFavorites, openTrash, showsTrash, wantsTrash: () => kind === "trash" };
   })();
 
   function renderSafeEntry() {

@@ -233,3 +233,9 @@ Nach dem Einlesen liest die App still einen kleinen Ausschnitt in bis zu vier Ri
 | 60 Alltagsfotos aus Open Images, viele ohne oder mit wenig Text | 67 von 240 | 0 |
 
 Bei allen übrigen bleibt die Seite, wie sie liegt. Drei echte Fotos lagen schon in der Datei quer oder kopf und wurden richtig gestellt. Die Schwelle wurde an denselben Fotos gelockert, die Null ist also nicht ganz unabhängig. Auf dem Prüfrechner dauert eine richtig liegende Seite etwa 3 s, eine verdrehte etwa 5 s, im Hintergrund. Nicht geprüft: Safari, iPad.
+
+# Zuletzt gelöscht (31.12.2026)
+
+Gelöschte Scans bleiben in ihrer Ablage und tragen `deleted` (seit wann) und `until` (bis wann). Eine einzeln gelöschte Seite wird ein eigener Eintrag mit Verweis auf ihren Scan. In „Gesichertes“ stehen diese beiden Zeitpunkte unverschlüsselt neben dem Eintrag, damit die Frist auch ohne Code gilt. Alles andere bleibt verschlüsselt. Ältere Versionen der App löschen solche Einträge beim Start endgültig.
+
+Geprüft in Chromium: Fristablauf, Neustart, Abbruch 0 bis 450 ms nach dem Löschen einer Buchseite, zwei Fenster, voller Speicher, 151 Scans auf einmal. Unterwegs gefunden und behoben: Bei vollem Speicher meldete das Wiederherstellen Erfolg, obwohl nichts gespeichert war. Nicht geprüft: Safari und iPad.

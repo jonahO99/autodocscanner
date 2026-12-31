@@ -829,7 +829,7 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
 }
 @media (max-width: 680px) {
   .only-narrow { display: inline-flex !important; }
-  .library:not(.inside) .safe, .library.inside .sidebar, .library.inside .shelf { display: none; }
+  .library:not(.inside) .safe, .library.inside .sidebar, .library.inside .shelf:not(#bin) { display: none; }
   .safe .shelf-head { flex-wrap: nowrap; gap: 14px; }
   .safe-entry { background: var(--soft); }
   .safe-tools .modes { margin-left: 0; width: 100%; }
@@ -837,4 +837,42 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
   .safe-pages { padding: 20px 16px; }
   .safe-side { padding: 16px 16px 0; }
   .pick-tools { gap: 12px; font-size: 15px; }
+}
+
+/* Zuletzt gelöscht: ganz unten in der Leiste und bewusst leiser als der Rest */
+/* Eine Linie trennt ihn von den selbst angelegten Ordnern. */
+.bin-entry { position: relative; display: flex; align-items: center; gap: 11px; width: 100%; height: 42px; margin-top: 21px; padding: 0 10px 0 11px; border-radius: 12px; text-align: left; color: var(--bar-muted); }
+.bin-entry::before { content: ""; position: absolute; left: 4px; right: 4px; top: -11px; border-top: 1px solid var(--bar-line); }
+.bin-entry > .icon:first-child { width: 22px; height: 22px; margin: 0 3px; }
+.bin-entry b { flex: 1; font-weight: 400; }
+.bin-entry span { font-variant-numeric: tabular-nums; }
+.bin-entry .chevron { width: 15px; height: 15px; margin-left: -5px; opacity: 0.7; }
+.bin-entry:active { opacity: 0.6; }
+.color-auto { background: #7b7067; }
+#choice-list .choice { padding: 11px 14px; }
+#choice-list span { white-space: normal; }
+#choice-list :is(b, small) { display: block; }
+#choice-list b { font-weight: 600; }
+#choice-list .choice:active { opacity: 0.6; }
+.bin-hint { padding: 0 calc(var(--edge) + var(--safe-right)) 4px var(--edge); font-size: 14.5px; }
+#bin-tools { justify-content: space-between; }
+#bin-back.deep { margin-right: -8px; }
+.sorting-out #bin .pick { display: grid; }
+.sorting-out #bin .dots { visibility: hidden; }
+.sorting-out #bin-tiles { opacity: 0.4; }
+.bin-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.bin-top h2 { min-width: 0; overflow-wrap: anywhere; }
+.bin-top .icon-button { flex: none; margin: -8px -10px 0 0; }
+.window-body > .bin-top + .muted { margin-top: 4px; }
+@media (min-width: 681px) {
+  .bin-entry.active { background: var(--active); color: var(--on-active); }
+  /* bleibt unten beim Hund, auch wenn darüber Platz ist */
+  .bin-entry { margin-top: auto; }
+  .bin-entry:not([hidden]) + .greeting { margin-top: 0; }
+  .folders { margin-bottom: 21px; }
+}
+@media (max-width: 680px) {
+  .library.inside #bin:not([hidden]) { display: flex; }
+  .bin-entry { height: 46px; margin-top: 25px; }
+  .bin-hint { padding-top: 12px; }
 }

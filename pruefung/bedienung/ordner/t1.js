@@ -82,7 +82,7 @@ async function paint(browser, title, lines = 14) {
   await all();
   check("Ordner nach oben verschoben", (await tiles()).join() === "Arbeit,Jahr 26", (await tiles()).join());
   await p.locator(".folder-tile", { hasText: "Jahr 26" }).locator(".dots").click(); await p.click('#folder-menu [data-action="remove"]');
-  await p.waitForTimeout(500);
+  await p.locator("#choice-list .choice", { hasText: "Nur den Ordner" }).click(); await p.waitForTimeout(500);
   check("Löschen lässt Inhalt eine Ebene höher", (await tiles()).join() === "Arbeit,Belege", (await p.textContent("#toast-text")));
   await p.click("#toast-action"); await p.waitForTimeout(500);
   check("Löschen rückgängig", (await tiles()).join() === "Arbeit,Jahr 26");

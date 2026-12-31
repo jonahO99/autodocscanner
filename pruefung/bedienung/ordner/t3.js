@@ -55,7 +55,7 @@ const SEP = "\u001f";
   await p.fill("#archive-search", "");
   await p.locator("#folder-list button", { hasText: "Studium" }).click();
   await p.evaluate(() => { window.put = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function () { throw new DOMException("voll", "QuotaExceededError"); }; });
-  await menu(p, "remove"); await p.waitForTimeout(700);
+  await menu(p, "remove"); await p.locator("#choice-list .choice", { hasText: "Nur den Ordner" }).click(); await p.waitForTimeout(700);
   check("Fehler wird gemeldet", /nicht speichern/.test(await p.textContent("#toast-text")), await p.textContent("#toast-text"));
   await p.evaluate(() => { IDBObjectStore.prototype.put = window.put; });
   await p.reload(); await p.waitForTimeout(1500);

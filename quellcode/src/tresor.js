@@ -68,7 +68,8 @@ const Safe = (() => {
   }
 
   const needKey = () => { if (!dataKey) throw new Error("Gesichertes ist gesperrt."); return dataKey; };
-  const close = async (store, entry) => ({ id: entry.id, scanId: entry.scanId || entry.id, ...await seal(needKey(), pack(entry), `${store}/${entry.id}`) });
+  // Unverschlüsselt bleibt außer den Kennungen nur, seit wann ein Scan gelöscht ist und bis wann er bleibt: Die Frist gilt auch ohne Code.
+  const close = async (store, entry) => ({ id: entry.id, scanId: entry.scanId || entry.id, ...(store === "scans" && entry.deleted ? { deleted: entry.deleted, until: entry.until } : {}), ...await seal(needKey(), pack(entry), `${store}/${entry.id}`) });
   const open = async (store, sealed) => unpack(await unseal(needKey(), sealed, `${store}/${sealed.id}`));
 
   /* ---------- Datenbank oder Arbeitsspeicher ---------- */
@@ -150,18 +151,22 @@ const Safe = (() => {
   }
 
   /** Entfernt alles zum Scan, mit keep nur, was nicht mehr dazugehört. */
-  async function clear(scanId, keep = null) {
+  async function clear(scanId, keep = null, deletedAt = 0) {
+    const isBack = (sealed) => Boolean(deletedAt && sealed && sealed.deleted !== deletedAt); // inzwischen zurückgeholt
     if (memory) {
+      if (isBack(memory.scans.get(scanId))) return false;
       if (!keep) memory.scans.delete(scanId);
       for (const name of ["pages", "photos"]) for (const [id, entry] of memory[name]) if (entry.scanId === scanId && (!keep || !keep[name].has(id))) memory[name].delete(id);
-      return;
+      return true;
     }
-    await base.run(STORES, "readwrite", async (t) => {
+    return base.run(STORES, "readwrite", async (t) => {
+      if (deletedAt && isBack(await base.settled(t.objectStore("scans").get(scanId)))) return false;
       if (!keep) t.objectStore("scans").delete(scanId);
       for (const name of ["pages", "photos"]) {
         const store = t.objectStore(name);
         for (const id of await base.settled(store.index("scan").getAllKeys(scanId))) if (!keep || !keep[name].has(id)) store.delete(id);
       }
+      return true;
     });
   }
 
@@ -194,9 +199,26 @@ const Safe = (() => {
     await putRaw(sealed);
   }
 
-  async function markDeleted(id) {
-    const sealed = await getRaw("scans", id);
-    if (sealed) await putRaw([["scans", await close("scans", { ...await open("scans", sealed), deleted: true })]]);
+  /** Ändert einzelne Angaben mehrerer Scans: [[Kennung, Angaben], …]. */
+  async function patch(list) {
+    const changed = [];
+    for (const [id, changes] of list) {
+      const sealed = await getRaw("scans", id);
+      if (sealed) changed.push(["scans", await close("scans", { ...await open("scans", sealed), ...changes })]);
+    }
+    if (changed.length) await putRaw(changed);
+  }
+
+  /** Ein gespeichertes Foto gehört ab jetzt zu einem anderen Scan. */
+  async function adoptPhoto(id, scanId) {
+    const sealed = await getRaw("photos", id);
+    if (sealed) await putRaw([["photos", { ...sealed, scanId }]]);
+  }
+
+  /** Räumt weg, wessen Frist um ist. Braucht keinen Code. */
+  async function sweep(isOver) {
+    if (state !== "ready") return;
+    for (const sealed of await allRaw("scans")) if (isOver(sealed)) await clear(sealed.id, null, sealed.deleted);
   }
 
   /* ---------- Gemerkte Korrekturen: verschlüsselt wie alles andere ---------- */
@@ -374,6 +396,6 @@ const Safe = (() => {
     connect, isPossible, state: () => state, isAvailable: () => state === "ready", isLasting: () => Boolean(base), isOpen: () => dataKey !== null, isSetUp: () => record !== null,
     settings: () => ({ kind: record ? record.kind : "digits", length: record ? record.length : 4, hasTouch: Boolean(record && record.passkey), isNoted: !record || record.noted !== false }),
     create, unlock, unlockWithRecovery, changeCode, renewRecovery, waiting, isCode, canUseTouch, addTouch, finishTouch, unlockWithTouch, confirmRecovery: () => save({ noted: true }), removeTouch: () => save({ passkey: null }), reset, lock,
-    scans, pages, photo, putPhoto, putScan, markDeleted, clear, loadLearned, saveLearned, learned: () => learned
+    scans, pages, photo, putPhoto, putScan, patch, adoptPhoto, sweep, clear, loadLearned, saveLearned, learned: () => learned
   };
 })();

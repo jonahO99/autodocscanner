@@ -10,7 +10,8 @@ Dokumentenscanner für iPad und iPhone, der vollständig auf dem Gerät läuft. 
 - Rahmen enger oder weiter stellen, Hinweis bei fehlendem Rand oder Unschärfe
 - Mehrseitige A4-PDFs speichern
 - Startseite mit allen Scans, Ordnern, Suche (auch im erkannten Text) und Filtern: zu prüfen, ohne PDF, diese Woche
-- Ordner in Ordnern, auch leere. Wird ein Ordner gelöscht, rückt sein Inhalt eine Ebene nach oben
+- Ordner in Ordnern, auch leere. Wird ein Ordner mit Inhalt gelöscht, fragt die App: nur den Ordner (der Inhalt rückt eine Ebene nach oben) oder alles
+- „Zuletzt gelöscht“: Scans und einzelne Seiten bleiben nach dem Löschen noch 3 Tage (einstellbar, 1 bis 30) und lassen sich zurückholen oder sofort endgültig löschen. Gelöschtes aus „Gesichertes“ bleibt verschlüsselt und braucht den Code, automatisch Aufgeräumtes hat einen eigenen Unterordner
 - Einzelne Seiten als Favorit: dieselbe Seite steht zusätzlich in „Favoriten“, jede Änderung gilt an beiden Stellen. Favoriten aus „Gesichertes“ liegen hinter dem Code
 - Namensvorschläge aus dem erkannten Text, eingetragen wird nur, was angetippt wird
 - Automatisches Speichern auf dem Gerät, mehrere Fotos in Serie aufnehmen, Originalgröße für Bons und Karten
