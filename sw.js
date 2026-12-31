@@ -1,7 +1,7 @@
 /* Flauve: hält die App für den Flugmodus auf dem Gerät. */
 "use strict";
 
-const APP_CACHE = "autodocscanner-app-4f83be5307";
+const APP_CACHE = "autodocscanner-app-14debaca1b";
 const LANGUAGE_CACHE = "autodocscanner-sprachen-1";
 const APP_FILES = [
   "./", "manifest.webmanifest", "icon-180.png", "icon-512.png",

@@ -5,6 +5,7 @@ Hier liegt, was für Messungen und Training von Flauve nötig ist. Fotos, Testda
 | Ordner | Inhalt |
 | --- | --- |
 | `bedienung/test.js` | Bedientest im Browser, etwa eine Minute. Malt seine Testseiten selbst. |
+| `bedienung/aufrecht.js` | Bedientest für das automatische Aufrechtdrehen. Malt seine Testseiten selbst. |
 | `bedienung/ordner/` | Bedientests für Ordner, Favoriten und Namensvorschläge. Malen ihre Testseiten selbst. |
 | `bedienung/gesichertes/` | Bedientests für den verschlüsselten Bereich. Brauchen eigene Beispielfotos. |
 | `messen/angaben.js` | Vergleicht die herausgezogenen Angaben mit der Wahrheit. |

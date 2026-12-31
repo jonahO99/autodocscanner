@@ -52,7 +52,8 @@ async function main() {
   page.setDefaultTimeout(20000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.addInitScript(() => { navigator.canShare = () => false; });
+  // Hier geht es um das Drehen von Hand. Das automatische prüft aufrecht.js.
+  await page.addInitScript(() => { navigator.canShare = () => false; localStorage.setItem("autodocscanner-aufrecht", "aus"); });
 
   const idle = async () => {
     await page.waitForTimeout(500);

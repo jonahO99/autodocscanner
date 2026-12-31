@@ -1084,9 +1084,10 @@ dialog::backdrop { background: rgba(20, 20, 20, 0.28); }
   <label class="row"><span>Dein Name</span><input id="user-name" type="text" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="done" maxlength="30" placeholder="für die Begrüßung"></label>
   <label class="row" id="archive-expiry-row"><span>Als PDF gesicherte Scans löschen</span><select class="quiet-select" id="archive-expiry"></select></label>
   <button class="switch" id="hint-switch" type="button" role="switch" aria-checked="true"><span>Gesichertes vorschlagen</span><span class="knob" aria-hidden="true"></span></button>
+  <button class="switch" id="align-switch" type="button" role="switch" aria-checked="true"><span>Seiten aufrecht drehen</span><span class="knob" aria-hidden="true"></span></button>
   <p class="muted" id="archive-usage"></p>
   <p class="muted" id="offline-state" role="status" hidden></p>
-  <p class="muted">Version vom 31.12.2026, 06:37</p>
+  <p class="muted">Version vom 31.12.2026, 07:13</p>
   <button class="text-button" id="about-button" type="button">Über Flauve</button>
 </div>
 <div class="popup adjust" id="adjust-panel" role="group" aria-label="Alle Seiten anpassen" hidden>
@@ -10227,6 +10228,7 @@ const Store = (() => {
       corners: null,
       spreadIndex: -1,    // 0 = linke, 1 = rechte Buchseite, -1 = einzelnes Blatt
       adjusted: false,    // von Hand geändert
+      isNew: false,       // gerade erst hinzugefügt, wird nicht gespeichert
       rotation: 0,
       format: "auto",
       kind: "",           // erkannt: "card", "bon80", "bon58" oder "" (etwas anderes)
@@ -11641,7 +11643,7 @@ const Store = (() => {
     if ((view !== "scan" || scan.owner) && !(more && inside && scan.vault)) beginScan(inside);
     if (!scan.pages.some(isOpen)) scan.total = 0;
     scan.total += images.length;
-    for (const file of images) scan.pages.push(createPage(file, newId()));
+    for (const file of images) scan.pages.push(Object.assign(createPage(file, newId()), { isNew: true }));
     // In "Gesichertes" zählt die Kurzfassung: gleich das Dokument zeigen, nicht den Stapel.
     if (inside) { scan.joined = scan.pages.length > 1; view = "safe"; safe.show(scan); }
     renderStack();
@@ -11696,6 +11698,7 @@ const Store = (() => {
       if (view !== "scan") renderLibrary();
       if (!scan.pages.some(isOpen) && !problems.report()) reportWarnings();
       reader.wake();
+      aligner.wake();
       hints.wake();
       for (const resolve of idleWaiters.splice(0)) resolve();
     }
@@ -11764,7 +11767,7 @@ const Store = (() => {
     const targets = [page];
     if (proofs.length > 1 && owner.pages.includes(page)) {
       // Doppelseite: Die rechte Buchseite wird als eigene Seite dahinter eingefügt.
-      const second = createPage(page.file, page.photoId, owner);
+      const second = Object.assign(createPage(page.file, page.photoId, owner), { isNew: page.isNew });
       second.status = "working";
       second.first = false; // bis zum Ergebnis gehört sie noch nicht in die Ablage
       owner.pages.splice(owner.pages.indexOf(page) + 1, 0, second);
@@ -12451,7 +12454,7 @@ const Store = (() => {
         if (files.length === 0) break;
         const index = scan.pages.indexOf(page);
         if (index < 0) continue;
-        scan.pages.splice(index, 1, createPage(files.shift(), newId()));
+        scan.pages.splice(index, 1, Object.assign(createPage(files.shift(), newId()), { isNew: true }));
         scan.total++;
       }
       renderStack();
@@ -13391,16 +13394,20 @@ const Store = (() => {
       width: source.width, height: source.height, pixels: source.pixels.slice(0),
       corners: page.corners, rotation: page.rotation, format: page.format, bend: page.bend
     });
-    const good = [0, 0, 0, 0];
+    const good = [0, 0, 0, 0], letters = [0, 0, 0, 0];
     for (const turn of [0, 2, 1, 3]) {
       const image = await Images.toPng(views[turn], size, size);
       const result = await read(image);
       good[turn] = result.good;
-      if (turn === 0 && good[0] >= 24 && good[0] >= result.letters * 0.6) return { turn: 0, sure: true };
+      letters[turn] = result.letters;
+      if (turn === 0 && good[0] >= 24 && good[0] >= result.letters * 0.6) return { turn: 0, sure: true, certain: true };
     }
     const turn = good.indexOf(Math.max(...good));
     const second = Math.max(...good.filter((_, i) => i !== turn));
-    return { turn: good[turn] ? turn : 0, sure: good[turn] >= 12 && good[turn] >= 3 * second };
+    return { turn: good[turn] ? turn : 0, sure: good[turn] >= 12 && good[turn] >= 3 * second,
+      // Streng genug, um eine Seite ungefragt zu drehen: viel lesbare Schrift, und in keiner anderen Richtung nennenswert etwas.
+      certain: (good[turn] >= 40 && good[turn] >= 5 * second && good[turn] >= letters[turn] * 0.6) ||
+        (good[turn] >= 60 && good[turn] >= 8 * second && good[turn] >= letters[turn] * 0.3) };
   }
 
   /** Weniger als ein Drittel sicher gelesen: Das ist geraten, nicht gelesen. */
@@ -15319,7 +15326,7 @@ const Store = (() => {
       clearTimeout(timer);
       timer = setTimeout(async () => {
         if (busy || !isDue(scan)) return;
-        if (!$("toast").hidden || dialogOpen()) { wake(); return; } // andere Meldungen zuerst
+        if (!$("toast").hidden || dialogOpen() || aligner.isWorking()) { wake(); return; } // andere Meldungen zuerst
         busy = true;
         const entry = scan;
         try {
@@ -15335,6 +15342,85 @@ const Store = (() => {
       }, 1500);
     }
     return { wake };
+  })();
+
+  /* ---------- 7.13b Seiten aufrecht drehen ----------
+   * Liegt eine neue Seite quer oder auf dem Kopf, dreht die App sie von selbst, aber nur, wenn die Schrift
+   * es eindeutig zeigt. Dafür liest sie nach dem Einlesen still einen kleinen Ausschnitt. Von Hand gedrehte
+   * Seiten bleiben, wie sie sind. Ein Tipp auf "Rückgängig" stellt alles zurück.
+   * ---------------------------------------------------- */
+
+  const aligner = (() => {
+    let busy = false;
+    let timer = 0;
+    let turned = []; // { page, turns } seit der letzten Meldung
+    const checked = new WeakSet();
+    const isOn = () => SETTINGS.read("aufrecht") !== "aus" && TextEngine.isAvailable();
+
+    $("align-switch").setAttribute("aria-checked", String(SETTINGS.read("aufrecht") !== "aus"));
+    $("align-switch").addEventListener("click", () => {
+      const on = $("align-switch").getAttribute("aria-checked") !== "true";
+      $("align-switch").setAttribute("aria-checked", String(on));
+      SETTINGS.write("aufrecht", on ? null : "aus");
+      if (on) wake();
+    });
+
+    const isFree = () => view === "scan" && !scan.vault && !pumping && !exporting && !selected && !dialogOpen() && scan.pages.every((page) => !isOpen(page));
+    /** Nur Seiten, die gerade erst dazugekommen sind. Alte Scans fasst die App nicht ungefragt an. */
+    const next = () => (isOn() && isFree() ? scan.pages.find((page) => page.isNew && isUsable(page) && !page.adjusted && !checked.has(page)) : null);
+
+    async function check(page) {
+      const frame = textFrame(page), { rotation } = page;
+      const source = await Images.readPixels(await photoOf(page), 4096);
+      const { turn, certain } = await findDirection(page, source, readWords(3, () => !isFree()));
+      if (!isFree() || page.adjusted || page.rotation !== rotation || textFrame(page) !== frame || !scan.pages.includes(page)) return;
+      checked.add(page);
+      if (!turn || !certain) return;
+      rotate(page, turn);
+      turned.push({ page, turns: turn });
+    }
+
+    function rotate(page, turns) {
+      page.rotation = (page.rotation + turns) % 4;
+      if (turns % 2) page.format = turnedFormat(page.format);
+      touch(page, true);
+      updateTile(page);
+    }
+
+    function report() {
+      if (!turned.length || !$("toast").hidden || dialogOpen() || view !== "scan") return false;
+      const list = turned.filter(({ page }) => scan.pages.includes(page));
+      turned = [];
+      if (!list.length) return false;
+      showToast(list.length === 1 ? `Seite ${scan.pages.indexOf(list[0].page) + 1} aufrecht gedreht.` : `${list.length} Seiten aufrecht gedreht.`, "Rückgängig", () => {
+        for (const { page, turns } of list) if (scan.pages.includes(page)) { page.adjusted = true; rotate(page, 4 - turns); }
+      });
+      return true;
+    }
+
+    const isWorking = () => busy || Boolean(next()) || turned.length > 0;
+
+    function wake() {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        if (busy) return;
+        busy = true;
+        try {
+          for (let page = next(); page; page = next()) {
+            await check(page).catch((error) => {
+              // Abgebrochen wird, sobald etwas anderes die Texterkennung braucht. Dann später noch einmal.
+              if (error.message !== "ABORTED") { console.warn(error); checked.add(page); }
+            });
+            await whenIdle();
+          }
+        } finally {
+          busy = false;
+          report();
+          if (turned.length || (isOn() && view === "scan" && scan.pages.some((page) => page.isNew && isUsable(page) && !page.adjusted && !checked.has(page)))) setTimeout(wake, 1500);
+        }
+      }, 400);
+    }
+    return { wake, isWorking };
   })();
 
   /* ---------- 7.14 Eingabe: Auswahl, Kamera, Drag & Drop ---------- */

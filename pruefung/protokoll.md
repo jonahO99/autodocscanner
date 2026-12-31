@@ -187,3 +187,45 @@ Nicht geprüft: echte Fotos von Papier, Safari, iPad.
 | 13 Rechnungen mit fremder Gestaltung | etwa 9 ganz richtig, 1 falsches Datum, 3 falscher oder fehlender Absender |
 
 Danach wurden Satzreste als Vorschlag gesperrt, die Textseite bekommt nun keinen mehr. Alle drei Sätze sind damit verbraucht. Nicht geprüft: echte Fotos von Papier, Safari, iPad.
+
+# Angaben auslesen mit echten Fotos und eigenem Satzmodell (31.12.2026)
+
+Neu: 31 echte Fotos ausgedruckter, erfundener Dokumente, ein eigenes Satzmodell für Verträge (`satzmodell.js`, `sprache.json`) und viele kleine Regeln.
+
+## Schlusstests
+
+Zwei Tests, jeder einmal mit eingefrorenem Stand. Beide Versionen lasen dieselben Fotos, gleich streng gezählt.
+
+| Test | vorher | jetzt | falsch ohne Markierung, vorher | jetzt |
+| --- | --- | --- | --- | --- |
+| 1: 60 neue Dokumente und 10 echte Fotos | 340 von 409 (83,1 %) | 344 von 409 (84,1 %) | 12 von 247 | 18 von 279 |
+| davon nur die echten Fotos | 38 von 48 | 37 von 48 | | |
+| 2: 60 weitere neue Dokumente, nach Korrekturen aus Test 1 | 290 von 362 (80,1 %) | 309 von 362 (85,4 %) | 10 von 197 (5,1 %) | 9 von 235 (3,8 %) |
+
+Test 2 je Angabe, vorher und jetzt: Bon-Summe 14 auf 18 von 20, MwSt. 9 auf 14 von 16, Zahlart 17 auf 18 von 18, Händler 19 von 20, Bon-Datum 18 von 20, Absender 15 von 16, Rechnungsnummer 12 von 16, Rechnungsdatum 13 auf 14 von 16, Betrag 14 von 16, fällig 8 von 10, IBAN 12 von 14, Titel 23 von 24, Parteien 37 auf 40 von 48, Beginn 15 auf 18 von 24, Laufzeit 17 von 24, Kündigung 17 auf 20 von 23, Verlängerung 11 auf 10 von 13, Hauptkosten 19 von 24.
+
+Test 2 besteht nur aus künstlich abfotografierten Dokumenten. Alle Sätze sind damit verbraucht.
+
+## Was half, was nicht
+
+| Versuch | Ergebnis |
+| --- | --- |
+| Eigenes Satzmodell auf Wortliste mit Bedeutungen, 2750 erfundene Verträge | Umschreibungen in Verträgen deutlich besser, jede weitere Ladung Übungsverträge half |
+| Drei Satzmodelle abstimmen lassen, gemeinsame Worttafel | stabiler, Datei wächst kaum |
+| German BERT als Lehrer, zwei Anläufe | verworfen, kein messbarer Gewinn (134 bis 136 statt im Mittel 137 von 164). Im fertigen Modell steckt nichts davon |
+| German BERT selbst, nur als Obergrenze gemessen | 147 statt 139 bis 141 von 164, wäre aber rund 110 MB groß |
+| Gegenstand liegt auf dem Blatt: das äußere Blatt gewinnt | ein echtes Foto gerettet, auf 180 weiteren keine Änderung |
+| Gleich groß gedruckte Zeilen als ein Ladenname | zweizeilige Namen vollständig |
+| Netto plus Steuer und Zwischensumme minus Nachlass gegen die gelesene Summe rechnen | eine falsche Ziffer wird berichtigt, nur wenn beide Wege übereinstimmen. Mit nur einem Weg entstanden neue Fehler |
+| Verwaschene Ziffern in der IBAN ersetzen, wenn die Prüfziffer dann stimmt | hilft auf echten Fotos, bleibt als Vorschlag markiert |
+
+# Seiten automatisch aufrecht drehen (31.12.2026)
+
+Nach dem Einlesen liest die App still einen kleinen Ausschnitt in bis zu vier Richtungen (dieselbe Probe wie „Text erkennen“) und dreht die Seite nur bei eindeutigem Ergebnis: viel lesbare Schrift und in jeder anderen Richtung höchstens ein Fünftel davon. Nur neue Seiten, nie von Hand gedrehte, nie alte Scans. Mit „Rückgängig“ und Schalter in den Einstellungen.
+
+| Fotos, je in vier Lagen | gedreht oder als richtig bestätigt | falsch |
+| --- | --- | --- |
+| 50 Dokumentfotos, davon 31 echte | 186 von 200 | 0 |
+| 60 Alltagsfotos aus Open Images, viele ohne oder mit wenig Text | 67 von 240 | 0 |
+
+Bei allen übrigen bleibt die Seite, wie sie liegt. Drei echte Fotos lagen schon in der Datei quer oder kopf und wurden richtig gestellt. Die Schwelle wurde an denselben Fotos gelockert, die Null ist also nicht ganz unabhängig. Auf dem Prüfrechner dauert eine richtig liegende Seite etwa 3 s, eine verdrehte etwa 5 s, im Hintergrund. Nicht geprüft: Safari, iPad.
