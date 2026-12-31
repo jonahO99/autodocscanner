@@ -950,8 +950,11 @@ const Insight = (() => {
     [/girocard|\bec[\s-]?(?:cash|karte|lastschrift)?\b|maestro|v\s?pay|debitkarte|debit card/, "EC-Karte"],
     [/kreditkarte|credit card|visa|mastercard|master card|american express|amex|diners/, "Kreditkarte"],
     [/kontaktlos|kontakt os|contactless/, "Kontaktlos"],
-    [/\b(?:bar|barzahlung|cash|bargeld)\b|ruckgeld|wechselgeld|restgeld|\bruck\b/, "Bar"],
-    [/\bkarte(?:nzahlung)?\b|\bcard\b/, "Karte"]
+    [/\b(?:bar|barzahlung|cash|bargeld|munzen|scheine|kleingeld)\b|ruckgeld|wechselgeld|restgeld|\bruck\b/, "Bar"],
+    [/\bbankkarte\b/, "Bankkarte"],
+    [/\b(?:guthaben|kunden|wert|geld|prepaid|chip|mensa)karte\b/, "Guthabenkarte"],
+    [/\bkarte(?:nzahlung)?\b|\bcard\b/, "Karte"],
+    [/\b(?:uberweisung|lastschrift|sepa|auf rechnung)\b/, "Überweisung"]
   ];
 
   /** "erhalten 25,00" und "Rest 1,25": bar bezahlt, auch wenn es niemand hinschreibt. */
@@ -968,6 +971,20 @@ const Insight = (() => {
     if (!gift) return other;
     const words = wordsBetween(gift, gift.fold.search(/[a-z]/), gift.fold.search(/[a-z]/) + 9);
     return { value: other ? `Gutschein und ${other.value}` : "Gutschein", words: other ? [...words, ...other.words] : words };
+  }
+
+  /** "Münzen 22,90" unter der Endsumme: Die Zeile, die denselben Betrag nochmals nennt, sagt, womit bezahlt wurde. */
+  function paidLine(rows, total) {
+    if (!total || !total.words || !total.words.length) return null;
+    const at = rows.findIndex((r) => r.words.includes(total.words[0]));
+    for (const row of rows.slice(at + 1, at + 14)) {
+      const own = amountsIn(row.text);
+      if (own.length !== 1 || !near(own[0].value, total.value)) continue;
+      const text = row.text.slice(0, own[0].from).replace(/\t/g, " ").trim(), folded = fold(text);
+      if (letters(text).length < 3 || text.length > 28 || /summe|gesamt|total|brutto|netto|betrag|steuer|mwst|%|umsatz|waren/.test(folded)) continue;
+      return { value: pretty(text), words: wordsBetween(row, 0, own[0].from) };
+    }
+    return null;
   }
 
   function findMeans(rows) {
@@ -990,6 +1007,101 @@ const Insight = (() => {
     [/\bgesamt\b|\bsumme\b|\bbrutto\b|\btotal\b|\bbetrag\b/g, 5]
   ];
   const NOT_TOTAL = /netto(?!\s+kasse)|zwischensumme|subtotal|sub-total|skonto|mwst|ust\b|umsatzsteuer|mehrwertsteuer|\bvat\b|steuer|rabatt|ersparnis|ubertrag|gegeben|ruckgeld|anzahlung|abschlag|trinkgeld|tip\b|punkte|warenwert|gutschein|minderungsbetrag|einwurf|eingeworfen|erhalten\b|lohnkosten|lohnanteil|arbeitslohn|arbeitskosten|enthalten\b|35\s?a\b|\bteile\b|\bmaterial\b|warenwert/;
+
+  /**
+   * Rechenprobe am Bon: Je Steuersatz stehen Netto, Steuer und oft Brutto in einer Zeile. Welche Zahl was ist, sagt
+   * die Rechnung selbst, ganz ohne die Wörter darüber. Die Summe aller Sätze ist der Preis der Waren.
+   * Liefert { total, tax, rows } oder null.
+   */
+  function solveTaxTable(rows) {
+    const lines = [], weak = [], fits = (a, b) => Math.abs(a - b) <= 0.0151;
+    rows.forEach((row, index) => {
+      const own = amountsIn(row.text).filter((a) => a.value >= 0 && !/^\s?%/.test(row.text.slice(a.to)));
+      const named = row.fold.match(/(?<![\d.,])(\d{1,2})(?:[.,]\s?\d{1,2})?\s?(?:%|\(?v\.? ?h|prozent)/);
+      const rates = named ? [Number(named[1])] : [19, 7];
+      if (own.length < 2 && !(named && own.length)) return;
+      let found = null;
+      for (const percent of rates) {
+        const rate = percent / 100;
+        if (![19, 7, 16, 5, 20, 10, 13, 0, 8, 3].includes(percent)) continue;
+        if (!percent) {
+          const base = own.find((a) => a.value > 0);
+          if (named && base && (own.length === 1 || own.some((a) => a.value === 0))) found = { net: base.value, tax: 0, gross: base.value, rate, index, words: [], spare: own.length === 1 };
+          continue;
+        }
+        for (const tax of own) for (const base of own) {
+          if (found || tax === base || tax.value <= 0 || base.value < tax.value * 3) continue;
+          const words = wordsBetween(row, tax.from, tax.to);
+          if (fits(base.value * rate, tax.value) && base.value * rate > 0.02) {
+            const gross = own.find((a) => fits(a.value, base.value + tax.value));
+            if (named || gross) found = { net: base.value, tax: tax.value, gross: gross ? gross.value : base.value + tax.value, rate, index, words };
+          } else if (fits((base.value * rate) / (1 + rate), tax.value) && named) found = { net: base.value - tax.value, tax: tax.value, gross: base.value, rate, index, words };
+        }
+      }
+      if (found) lines.push(found);
+      else if (!named) for (const percent of [19, 7]) for (const [base, tax] of [[own[0], own[1]], [own[1], own[0]]]) {
+        if (own.length === 2 && tax.value > 0.05 && fits(base.value * percent / 100, tax.value)) weak.push({ net: base.value, tax: tax.value, gross: base.value + tax.value, rate: percent / 100, index, words: wordsBetween(row, tax.from, tax.to) });
+      }
+    });
+    // Der Satz davor ist oft verlesen ("AO" statt "A 19 %"). Zwei passende Zeilen direkt untereinander belegen sich gegenseitig.
+    for (const line of weak) if ([...lines, ...weak].some((l) => Math.abs(l.index - line.index) === 1)) lines.push(line);
+    const rated = lines.filter((l) => l.rate);
+    if (!rated.length) return null;
+    // Dieselbe Zeile zweimal gelesen oder gedruckt zählt einmal.
+    const unique = lines.filter((l, i) => !lines.slice(0, i).some((m) => m.rate === l.rate && near(m.gross, l.gross)));
+    const all = unique.reduce((sum, l) => sum + l.gross, 0), cents = (v) => Math.round(v * 100) / 100;
+    return { total: cents(all), partial: cents(unique.filter((l) => !l.spare).reduce((sum, l) => sum + l.gross, 0)), tax: cents(rated.filter((l) => unique.includes(l)).reduce((sum, l) => sum + l.tax, 0)), rows: new Set(lines.map((l) => l.index)), last: Math.max(...lines.map((l) => l.index)), first: Math.min(...lines.map((l) => l.index)), words: rated.flatMap((l) => l.words) };
+  }
+
+  /** "zusammen 64,81 11,96": Beide Zahlen ergeben den Betrag, der weiter oben steht. */
+  function provenBySum(rows, amounts) {
+    for (let index = rows.length - 1; index > 1; index--) {
+      const own = amounts.filter((a) => a.index === index).sort((a, b) => b.value - a.value);
+      if (own.length < 2 || own.length > 3) continue;
+      const [net, tax] = own.length === 3 && near(own[1].value + own[2].value, own[0].value) ? own.slice(1) : own;
+      const share = tax.value / net.value;
+      if (share < 0.045 || share > 0.205) continue;
+      const hit = amounts.filter((a) => a.index < index && near(a.value, net.value + tax.value)).sort((a, b) => middleOf(b.words.map((w) => w.h)) - middleOf(a.words.map((w) => w.h)))[0];
+      if (hit) return { ...hit, points: 12, proven: true, tax };
+    }
+    return null;
+  }
+
+  /** Steht darunter noch ein größerer Betrag, war es nur ein Posten. Ausnahme: gegebenes Geld mit Rückgeld. */
+  function onlyItem(hits, amounts) {
+    const last = Math.max(...hits.map((h) => h.index)), below = amounts.filter((a) => a.index > last);
+    return below.some((a) => a.value > hits[0].value + 0.02 && !below.some((b) => near(Math.abs(a.value - b.value), hits[0].value)));
+  }
+
+  /** "Steueranteil 19 % 11,50": Nur ein Betrag auf dem Bon hat genau diesen Anteil. */
+  function provenByShare(rows, amounts) {
+    const shares = rows.map((row, index) => ({ m: [...row.fold.matchAll(/(?<![\d.,])(19|7|20|10|16|5)(?:[.,]\s?0{1,2})?\s?%/g)], own: amounts.filter((a) => a.index === index), row })).filter((x) => x.m.length === 1 && x.own.length === 1 && !/rabatt|nachlass|skonto|prozent auf/.test(x.row.fold));
+    if (shares.length !== 1) return null;
+    const rate = Number(shares[0].m[0][1]) / 100, [tax] = shares[0].own;
+    if (tax.value < 0.3) return null;
+    const hits = amounts.filter((a) => a !== tax && Math.abs((a.value * rate) / (1 + rate) - tax.value) <= 0.0051);
+    if (!hits.length || new Set(hits.map((h) => h.value)).size > 1) return null;
+    if (onlyItem(hits, amounts)) return null;
+    return { ...hits.sort((a, b) => middleOf(b.words.map((w) => w.h)) - middleOf(a.words.map((w) => w.h)))[0], points: 12, proven: true, tax };
+  }
+
+  /** Endsumme aus der Steuertabelle, wenn genau dieser Betrag auch woanders auf dem Bon steht. */
+  function provenTotal(rows, solved) {
+    const amounts = collectAmounts(rows).filter((a) => a.value > 0);
+    const joined = provenBySum(rows, amounts);
+    if (joined || !solved) return joined || provenByShare(rows, amounts);
+    const outside = amounts.filter((a) => !solved.rows.has(a.index));
+    // Runden je Satz kann einen Cent ausmachen.
+    for (const wanted of [solved.total, solved.partial]) for (const slack of [0.004, 0.0151]) {
+      const hits = outside.filter((a) => Math.abs(a.value - wanted) <= slack);
+      if (!hits.length || (wanted === solved.partial && onlyItem(hits, outside))) continue;
+      const tall = (a) => middleOf(a.words.map((w) => w.h));
+      const label = (a) => (/[a-z]{3}/.test(a.row.fold) && !/\b(?:karte|bar|gegeben|visa|girocard|kontaktlos)\b/.test(a.row.fold) ? 3 : 0);
+      const top = hits.sort((a, b) => tall(b) + label(b) - tall(a) - label(a))[0];
+      return { ...top, points: 12, proven: true, solved: true };
+    }
+    return null;
+  }
 
   /** Zeilen der Steuertabelle: "Satz Netto MwSt", darunter je Satz eine Zeile und oft eine mit "zusammen". */
   function taxRows(rows) {
@@ -1126,11 +1238,19 @@ const Insight = (() => {
     if (shop) fields.push(field("haendler", "Laden", shop.value, shop.words, isClear(shop.words, 60), shop.value));
     const date = findDate(rows, /(?<![a-z])datum\b|\bdate\b|bezahlt\b|ausfahrt\b|verkauft am/g);
     if (date) fields.push(field("datum", "Datum", showDate(date.value), date.words, isClear(date.words, 60) && (date.named || !date.several) && isRecent(date.value), date.value));
-    const total = checkCash(rows, findTotal(rows, true));
+    const solved = solveTaxTable(rows), sure = provenTotal(rows, solved);
+    const total = sure || checkCash(rows, findTotal(rows, true));
     if (total) fields.push(field("summe", "Summe", showAmount(total.value, currency), total.words, total.proven && isClear(total.words, 50), total.value));
-    const tax = findTax(rows, total && total.value);
-    if (tax) fields.push(field("mwst", "MwSt.", showAmount(tax.value, currency), tax.words, tax.proven && isClear(tax.words, 50), tax.value));
-    const payment = findPayment(rows) || cashOnly(rows);
+    if (sure) fields[fields.length - 1].proof = true;
+    const tax = sure && sure.tax ? { value: sure.tax.value, words: sure.tax.words, proven: true } : sure && solved && solved.tax ? { value: solved.tax, words: solved.words, proven: true } : findTax(rows, total && total.value) || (solved && solved.tax ? { value: solved.tax, words: solved.words, proven: false } : null);
+    if (tax) {
+      // Fehlt ein Steuersatz, passt die Steuer nicht zur Summe: Dann ist sie unsicher.
+      const share = total && total.value > 0 ? tax.value / total.value : 0;
+      const whole = Boolean(sure) || !share || [0.19, 0.07, 0.2, 0.1, 0.13, 0.16, 0.05].some((r) => Math.abs(total.value * r / (1 + r) - tax.value) < 0.03) || (tax.rates || 0) > 1;
+      fields.push(field("mwst", "MwSt.", showAmount(tax.value, currency), tax.words, tax.proven && whole && isClear(tax.words, 50), tax.value));
+      if (sure) fields[fields.length - 1].proof = true;
+    }
+    const payment = findPayment(rows) || cashOnly(rows) || paidLine(rows, total);
     if (payment) fields.push(field("zahlart", "Bezahlt mit", payment.value, payment.words, isClear(payment.words, 60), payment.value));
     // Wie lange lässt sich etwas zurückgeben?
     const back = sentencesOf(flow).map((s) => ({ s, span: /umtausch|ruckgabe|zuruckgeben|return/.test(s.fold) ? spansIn(s.fold).find((x) => x.days >= 5) : null })).find((x) => x.span);
@@ -2018,13 +2138,13 @@ const Insight = (() => {
         const group = groups.find((g) => same(g[0].value, v.value));
         if (group) group.push(v); else groups.push([v]);
       }
-      const rate = (g) => g.length + (g.some((v) => v.sure) ? 1.2 : 0) + Math.max(...g.map((v) => v.clear)) / 200 +
+      const rate = (g) => g.length + (g.some((v) => v.proof) ? 3 : 0) + (g.some((v) => v.sure) ? 1.2 : 0) + Math.max(...g.map((v) => v.clear)) / 200 +
         (key === "mwst" ? 0.9 * Math.max(...g.map((v) => v.boxes.length)) : 0) + (key === "haendler" ? 0.8 - 1.6 * Math.min(1, ...g.map((v) => (v.boxes[0] ? v.boxes[0].y : 1))) : 0);
       groups.sort((a, b) => rate(b) - rate(a));
       const [group] = groups;
       const best = group.find((v) => v.sure) || group[0];
       const agreed = group.length === results.length || (group.length > 1 && group.length >= results.length - 1);
-      return { key, label: best.label, text: best.text, value: best.value, note: best.note, boxes: best.boxes, sure: results.length < 2 ? best.sure : best.sure && agreed };
+      return { key, label: best.label, text: best.text, value: best.value, note: best.note, boxes: best.boxes, sure: results.length < 2 ? best.sure : best.sure && (agreed || group.some((v) => v.proof && v.sure)) };
     });
     // Zwei Lesarten nennen die Parteien manchmal in anderer Folge: keine doppelt zeigen.
     for (let i = fields.length - 1; i > 0; i--) if (/^partei/.test(fields[i].key) && fields.slice(0, i).some((f) => /^partei/.test(f.key) && (same(f.value, fields[i].value) || letters(f.value).includes(letters(fields[i].value))))) fields.splice(i, 1);
