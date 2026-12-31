@@ -364,6 +364,7 @@ const Insight = (() => {
     [/vertragspartei|nachfolgend|im folgenden|hereinafter|wird folgendes vereinbart|schliesen[^.]{0,60}(?:vertrag|vereinbarung|folgende)|geschlossen zwischen|the parties/, -1, -1, 2.5, 0],
     [/kundigungsfrist|frist von|ordentliche kundigung|gekundigt werden|kundbar|termination|notice period/, -1, -0.5, 2, 0.3],
     [/mindestlaufzeit|erstlaufzeit|vertragslaufzeit|vertragsdauer|vertragsbeginn|mietbeginn|mietzeit|mietverhaltnis|arbeitsverhaltnis|versicherungsbeginn|probezeit|unbestimmte zeit|unbefristet|verlangert sich|initial term/, -1, -0.8, 2.2, 0],
+    [/\bhier (?:auch )?[a-z]+ genannt|auf der (?:einen|anderen) seite|(?:nach|vor|bei|zum) vertragsende|unterschrieben (?:am|in)\b|absprachen auserhalb|mundliche (?:absprachen|zusagen)|(?:beide|jede|eine der beiden|andere) seiten?\b/, -1, -0.8, 2.4, 0],
     [/schriftform|nebenabreden|bestimmung[^.\n]{0,40}unwirksam|ausfertigung|gerichtsstand|governing law|salvatorisch/, -1, -0.5, 1.8, 0],
     [/(?:folgende|dieser?) (?:vertrag|vereinbarung) zustande|rechte und pflichten aus diese[mr] (?:vertrag|vereinbarung)|\bder ubrige vertrag|durchfuhrung (?:des|dieses) vertrag/, -1, -0.5, 1.5, 0],
     [/\b(?:vermieter(?:in)?|arbeitnehmer(?:in)?|arbeitgeber(?:in)?|auftragnehmer(?:in)?|leasinggeber|leasingnehmer(?:in)?|darlehensgeber(?:in)?|darlehensnehmer(?:in)?|verkaufer(?:in)?|kaufer(?:in)?|versicherungsnehmer(?:in)?|ausbildende[rn]?|auszubildende[rn]?|verpachter|pachter|landlord|tenant|employer|employee|lizenzgeber|lizenznehmer)\b/, -1, -0.8, 1.8, 0],
@@ -430,7 +431,7 @@ const Insight = (() => {
         if (cell.text.length > 70 || (height < 1.12 && !(cell.text === cell.text.toUpperCase() && cell.text.length > 6))) continue;
         for (const [pattern, kind, points] of TITLES) {
           if (!pattern.test(cell.fold) || /[.,]$/.test(cell.text)) continue;
-          if (kind === "vertrag" && /vertragskonto|vertragsnummer/.test(cell.fold)) continue;
+          if (kind === "vertrag" && /vertragskonto|vertragsnummer|\b(?:vom|des|der|dieser?|diesen|im|aus dem|den) (?:vertrags?|vertrages|vereinbarung)\b|vertragsende|vertrag\W*$(?<=(?:^|\s)(?:beenden|kundigen).*)/.test(cell.fold)) continue;
           if (!title || height > title.height * 1.05) title = { kind, points, height, cell };
         }
       }
@@ -1806,6 +1807,8 @@ const Insight = (() => {
     if (!verdicts) return null;
     const spots = verdicts.flatMap((v, index) => v.times.map((time) => ({ ...time, index, s: sentences[index] })));
     const wordsOf = ({ s, from, to }) => wordsBetween(flow, s.from + from, s.from + to);
+    /** "2 Spielzeiten" soll nicht zu "2 Saisons" werden. */
+    const shown = (spot) => { const own = spot.unit === 7 && spot.s.text.slice(spot.from, spot.to).trim().match(/(\p{Lu}[\p{L}-]+)$/u); return own ? spot.value.replace(/\p{L}+$/u, own[1]) : spot.value; };
     const role = (name) => FactModel.ROLES.indexOf(name), fits = (name, spot) => ({ ...spot, chance: spot.role[role(name)] });
     const endings = (name) => best(verdicts.map((v, index) => ({ index, chance: v.ending[FactModel.ENDINGS.indexOf(name)] })));
     // Das Ende ohne Verlängerung muss der Satz auch wirklich ansprechen.
@@ -1851,7 +1854,7 @@ const Insight = (() => {
     const start = renewals("anfang_unbefristet");
     const length = best(spots.map((spot) => fits("laufzeit", spot)).filter((spot) => spot.kind !== "day"));
     let term = null;
-    if (length && length.chance > 0.4 && length.chance > start.chance - 0.2) term = { value: length.value, chance: length.chance, words: wordsOf(length) };
+    if (length && length.chance > 0.4 && length.chance > start.chance - 0.2) term = { value: shown(length), chance: length.chance, words: wordsOf(length) };
     else if (start.chance > 0.5) term = { value: "unbefristet", chance: start.chance, words: whole(start.index) };
     const open = Boolean(term && term.value === "unbefristet");
 
@@ -1863,7 +1866,7 @@ const Insight = (() => {
     if (next && next.chance > 0.4 && next.chance > kind.chance - 0.25) {
       const text = next.kind === "pair" ? pretty(next.s.text.slice(next.from, next.to).replace(/\n/g, " ")) : "";
       const once = /\beinmal|einzige|\bnur ein/.test(next.s.fold);
-      renewal = { value: text ? (/ zu /.test(text) ? `von ${text}` : text) : `${once ? "einmalig um" : "um jeweils"} ${next.value}`, chance: next.chance, words: wordsOf(next) };
+      renewal = { value: text ? (/ zu /.test(text) ? `von ${text}` : text) : `${once ? "einmalig um" : "um jeweils"} ${shown(next)}`, chance: next.chance, words: wordsOf(next) };
     } else if (kind.chance > 0.45 && !(open && kind.name !== "keine")) {
       const value = { unbefristet: "danach unbefristet", keine: "keine automatische Verlängerung", gleich_lang: term && !open ? `um jeweils ${term.value}` : "um die gleiche Dauer" }[kind.name];
       renewal = { value, chance: kind.chance, words: whole(kind.index) };
@@ -1953,8 +1956,8 @@ const Insight = (() => {
     if (main) fields.push(field("titel", "Vertrag", titleCase(pretty(main.text)), main.words, isClear(main.words, 50), main.text));
     else {
       const usual = middleOf(rows.map((row) => row.h));
-      const tall = rows.filter((row) => row.page === 0 && row.y < pages[0].height * 0.3).map((row) => cellsOf(row)[0])
-        .filter((c) => c && letters(c.text).length > 7 && c.text.length < 60 && middleOf(c.words.map((w) => w.h)) > usual * 1.25 && middleOf(c.words.map((w) => w.sure)) > 50)
+      const tall = rows.slice(0, 7).filter((row) => row.page === 0 && row.y < pages[0].height * 0.24).map((row) => cellsOf(row)[0])
+        .filter((c) => c && letters(c.text).length > 7 && c.text.length < 60 && !/genannt|^(?:worum|was|wie|wer|inhalt|gegenstand|verschwieg|preis|dauer|laufzeit|parteien)\b/.test(c.fold) && middleOf(c.words.map((w) => w.h)) > usual * 1.25 && middleOf(c.words.map((w) => w.sure)) > 50)
         .sort((a, b) => middleOf(b.words.map((w) => w.h)) - middleOf(a.words.map((w) => w.h)))[0];
       if (tall) fields.push(field("titel", "Vertrag", titleCase(pretty(tall.text)), tall.words, false, tall.text));
     }
@@ -1966,7 +1969,7 @@ const Insight = (() => {
     const isSale = /kaufvertrag|purchase/.test(kind) || (/kaufpreis/.test(flow.fold) && !/laufzeit|kundigungsfrist|unbestimmte zeit/.test(flow.fold));
 
     // Beginn
-    const START = /(?:vertrags|miet|versicherungs|liefer|ausbildungs|arbeits|leasing|nutzungs|pacht|leistungs|mitgliedschafts|kurs)?-?beginn\b|beginn (?:des|der) [a-z]+|(?:beginnt|beginnend|gultig|wirksam|besteht|startet)\s(?:am|ab|mit|zum)(?: dem)?|laufzeit ab|start date|commence(?:s|ment)?(?: date)?(?: on)?|starts on|effective (?:date|as of|from)|with effect from|eintrittsdatum|eintritt am|mit wirkung (?:vom|zum|ab)|ab dem|(?:eingestellt|tatig) (?:ab|zum)|erste lieferung|anschlusstermin|\b(?:aktivierung|wirksamwerden|wirksam|einzug|startschuss|vertragsstart|starttermin|start|eintritt|beitritt|arbeitsantritt|dienstantritt|inkrafttreten|in kraft|bezug|freischaltung)\b(?:\s(?:am|ab|zum|seit))?\s?:?|ubergabe(?:termin)?/g;
+    const START = /(?:vertrags|miet|versicherungs|liefer|ausbildungs|arbeits|leasing|nutzungs|pacht|leistungs|mitgliedschafts|kurs)?-?beginn\b|beginn (?:des|der) [a-z]+|(?:beginnt|beginnend|gultig|wirksam|besteht|startet)\s(?:am|ab|mit|zum)(?: dem)?|laufzeit ab|start date|commence(?:s|ment)?(?: date)?(?: on)?|starts on|effective (?:date|as of|from)|with effect from|eintrittsdatum|eintritt am|mit wirkung (?:vom|zum|ab)|ab dem|(?:eingestellt|tatig) (?:ab|zum)|erste lieferung|anschlusstermin|\b(?:aktivierung|wirksamwerden|wirksam|einzug|startschuss|vertragsstart|starttermin|start|eintritt|beitritt|arbeitsantritt|dienstantritt|inkrafttreten|in kraft|bezug|freischaltung|eroffnet|eroffnung|freigeschaltet|los geht(?:'?s| es)|erste[rns]? (?:unterricht|unterrichtstag|arbeitstag|tag|termin|stunde|einsatz|schultag|kurstag|mietstag|nutzungstag))\b(?:\s(?:ist|wird))?(?:\s(?:am|ab|zum|seit|der))?\s?:?|ubergabe(?:termin)?/g;
     let begin = null;
     if (!isSale) {
       const options = labelled(rows, START, readDates).filter((o) => !rows.some((row) => row.page === (o.words[0] || {}).page && row.words.includes(o.words[0]) && isLeaving(row.fold, row.fold.length, row.fold.length))).map((o) => ({ ...o, points: (/ubergabe|ab dem/.test(o.label) ? 1 : 4) - o.step * 0.5 }));
@@ -1984,7 +1987,7 @@ const Insight = (() => {
         if (!range && !/\b(?:ab|zum|am|vom|mit|seit|ab dem|mit dem)\s*$/.test(before)) continue;
         if (/kundig|spatestens|bis zum\s*$|befristet|endet|ablauf|ausgezahlt|zugelassen|geboren am\s*$|vereinbarung vom\s*$|schreiben vom\s*$|rate/.test(before.slice(-46))) continue;
         if (isLeaving(s.fold, d.from, d.to)) continue;
-        const verb = /betreut|unterrichtet|vermietet|versichert|geliefert|ubernommen|zusammenarbeit|wirksam|in kraft|beginn|startet|nimmt|tritt|eingestellt|angestellt|aufgenommen|zieht ein|bezieht|lauft|geschlossen|beschaftigt|uberlassen|gilt|dauer|zeit/;
+        const verb = /betreut|unterrichtet|vermietet|versichert|geliefert|ubernommen|zusammenarbeit|wirksam|in kraft|beginn|startet|nimmt|tritt|eingestellt|angestellt|aufgenommen|zieht ein|bezieht|lauft|geschlossen|beschaftigt|uberlassen|gilt|dauer|zeit|abgeholt|geoffnet|eroffnet|freigeschaltet|los\b|erste[rns]?\s|statt\b|bereit|geliefert|ubergeben/;
         if (!verb.test(after) && !verb.test(before)) continue;
         if (range && /heiz|jahrlich|kalender|zinsen|leistungszeit/.test(before)) continue;
         options.push({ value: d.value, points: range ? 3.4 : /wirksam|in kraft|dienste|aufgenommen|gruppe auf|\bein\b/.test(after) || /nimmt|tritt|lauft|beginn/.test(before) ? 3.1 : 2, words: wordsBetween(flow, s.from + d.from, s.from + d.to) });
@@ -2015,6 +2018,8 @@ const Insight = (() => {
       }
       if (/darlehen|kredit/.test(kind)) for (const s of sentences) for (const d of datesIn(s.fold)) if (/letzte[^.;]{0,30}\bam\s*$/.test(s.fold.slice(Math.max(0, d.from - 50), d.from))) ends.push({ value: d.value, points: 3.8, words: wordsBetween(flow, s.from + d.from, s.from + d.to) });
       for (const s of sentences) for (const d of datesIn(s.fold)) if (/vertrag|preis|laufzeit/.test(s.fold) && /\bbis (?:zum |einschlieslich )?$/.test(s.fold.slice(0, d.from)) && /^\s*(?:fest|gebunden|geschlossen|garantiert|befristet)\b/.test(s.fold.slice(d.to))) ends.push({ value: d.value, points: 3.4, words: wordsBetween(flow, s.from + d.from, s.from + d.to) });
+      // "letzter der 16.10.2026", "Schluss ist nach zwei Spielzeiten am 30.06.2028"
+      for (const s of sentences) for (const d of datesIn(s.fold)) if (/(?:letzte[rns]?(?: [a-z]+)?(?: ist)?(?: der| am)?|(?:schluss|vorbei|zu ende|ende)\b[^.;,]{0,40}\b(?:am|mit dem|der))\s*$/.test(s.fold.slice(Math.max(0, d.from - 60), d.from)) && !/zahl|rate|kundig/.test(s.fold.slice(Math.max(0, d.from - 60), d.from))) ends.push({ value: d.value, points: 3.3, words: wordsBetween(flow, s.from + d.from, s.from + d.to) });
       end = ends.sort((a, b) => b.points - a.points).find((e) => !begin || e.value > begin.value) || null;
 
       const terms = [];
