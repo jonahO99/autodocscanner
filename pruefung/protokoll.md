@@ -194,17 +194,21 @@ Neu: 31 echte Fotos ausgedruckter, erfundener Dokumente, ein eigenes Satzmodell 
 
 ## Schlusstests
 
-Zwei Tests, jeder einmal mit eingefrorenem Stand. Beide Versionen lasen dieselben Fotos, gleich streng gezählt.
+Vier Tests, jeder einmal mit eingefrorenem Stand. Nach jedem Test wurden allgemeine Regeln aus den Fehlern abgeleitet und auf den schon verbrauchten Sätzen gegengeprüft. Beide Versionen lasen dieselben Fotos, gleich streng gezählt.
 
 | Test | vorher | jetzt | falsch ohne Markierung, vorher | jetzt |
 | --- | --- | --- | --- | --- |
 | 1: 60 neue Dokumente und 10 echte Fotos | 340 von 409 (83,1 %) | 344 von 409 (84,1 %) | 12 von 247 | 18 von 279 |
 | davon nur die echten Fotos | 38 von 48 | 37 von 48 | | |
 | 2: 60 weitere neue Dokumente, nach Korrekturen aus Test 1 | 290 von 362 (80,1 %) | 309 von 362 (85,4 %) | 10 von 197 (5,1 %) | 9 von 235 (3,8 %) |
+| 3: 60 weitere neue Dokumente | 305 von 363 (84,0 %) | 316 von 363 (87,0 %) | 11 von 222 (5,0 %) | 11 von 252 (4,4 %) |
+| 4: 60 weitere neue Dokumente, Endstand | 308 von 365 (84,4 %) | 329 von 365 (90,1 %) | 10 von 208 (4,8 %) | 9 von 255 (3,5 %) |
+
+Test 4 je Angabe, vorher und jetzt: Bon-Händler 19 von 20, Bon-Datum 18 von 20, Bon-Summe 17 auf 18 von 20, MwSt. 12 auf 15 von 16, Zahlart 15 von 18, Absender 15 von 16, Rechnungsnummer 15 von 16, Rechnungsdatum 14 von 16, Betrag 14 von 16, fällig 8 von 10, IBAN 13 von 14, Titel 20 von 24, Parteien 43 von 48, Beginn 20 auf 23 von 24, Laufzeit 19 auf 23 von 24, Kündigung 13 auf 19 von 23, Verlängerung 12 auf 13 von 16, Hauptkosten 21 auf 24 von 24.
 
 Test 2 je Angabe, vorher und jetzt: Bon-Summe 14 auf 18 von 20, MwSt. 9 auf 14 von 16, Zahlart 17 auf 18 von 18, Händler 19 von 20, Bon-Datum 18 von 20, Absender 15 von 16, Rechnungsnummer 12 von 16, Rechnungsdatum 13 auf 14 von 16, Betrag 14 von 16, fällig 8 von 10, IBAN 12 von 14, Titel 23 von 24, Parteien 37 auf 40 von 48, Beginn 15 auf 18 von 24, Laufzeit 17 von 24, Kündigung 17 auf 20 von 23, Verlängerung 11 auf 10 von 13, Hauptkosten 19 von 24.
 
-Test 2 besteht nur aus künstlich abfotografierten Dokumenten. Alle Sätze sind damit verbraucht.
+Test 2 bis 4 bestehen nur aus künstlich abfotografierten Dokumenten. Auf echten Fotos ist damit kein Gewinn belegt: Die 10 zurückgehaltenen echten Fotos kamen in Test 1 auf 37 statt 38 von 48. Alle Sätze sind damit verbraucht.
 
 ## Was half, was nicht
 
