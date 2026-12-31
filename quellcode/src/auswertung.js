@@ -387,7 +387,7 @@ const Insight = (() => {
     // Überschriften entscheiden viel, aber nur groß geschrieben und oben auf der ersten Seite.
     [/(?:lohn|gehalts|entgelt|verdienst|bezuge)-?\s?(?:und \S+ ?)?abrechnung/, "anderes", 6],
     [/\b(?:rechnung|invoice|liquidation|jahresabrechnung|schlussrechnung|abschlagsrechnung|abrechnung|honorarnote|kostennote|kostenberechnung|faktura)\b|[a-z]-?rechnung\b/, "rechnung", 3],
-    [/vertrag\b|vertrages\b|vertragszusammenfassung|\babo\b|abonnement|versicherungsschein|versicherungspolice|\bdarlehen\b|vereinbarung|\b(?:agreement|contract|lease)\b/, "vertrag", 4.5],
+    [/[vwy]ertrag\b|vertrages\b|vertragszusammenfassung|\babo\b|abonnement|versicherungsschein|versicherungspolice|\bdarlehen\b|vereinbarung|\b(?:agreement|contract|lease)\b/, "vertrag", 4.5],
     [/(?:mobilfunk|dsl|internet|strom|gas|liefer|mitglieds?|aufnahme|beitritts|versicherungs)-?(?:auftrag|antrag)\b|beitrittserklarung/, "vertrag", 3],
     [/\b(?:angebot|kostenvoranschlag|lieferschein|kontoauszug|kundigung|kiindigung|mahnung|zahlungserinnerung|auftragsbestatigung|bestellbestatigung|bescheid|einladung|protokoll|zeugnis|quotation|packliste|gutschein|entwurf)\b/, "anderes", 4]
   ];
@@ -768,6 +768,9 @@ const Insight = (() => {
     const pieces = [];
     for (let i = 0; i < cuts.length; i += 2) if (cuts[i + 1] > cuts[i]) pieces.push([cuts[i], cuts[i + 1]]);
     const add = (from, to, joined) => {
+      // Ab einem Zeichen, das in keinem Namen vorkommt, ist es ein Lesefehler neben dem Namen.
+      const junk = flow.text.slice(from, to).search(/\s\S*[\\{}<>=~]/);
+      if (junk > 5) to = from + junk;
       const raw = flow.text.slice(from, to), trimmed = raw.replace(/^[^\p{L}\d]*(?:(?:der|die|das|dem|den|Firma|Herrn?|Frau)\s+)?/u, "");
       const value = trimmed.replace(/\s+/g, " ").replace(/[^\p{L}\d.)]+$/u, "").trim(), key = letters(value);
       if (key.length < 4 || value.length > 75 || !/^[\p{Lu}\d]/u.test(value) || /\d{4,}/.test(value.replace(/\b(?:1[6789]|20)\d\d\b/, "")) || value.split(" ").length > 10) return;
@@ -1977,7 +1980,7 @@ const Insight = (() => {
     const isSale = /kaufvertrag|purchase/.test(kind) || (/kaufpreis/.test(flow.fold) && !/laufzeit|kundigungsfrist|unbestimmte zeit/.test(flow.fold));
 
     // Beginn
-    const START = /(?:vertrags|miet|versicherungs|liefer|ausbildungs|arbeits|leasing|nutzungs|pacht|leistungs|mitgliedschafts|kurs)?-?beginn\b|beginn (?:des|der) [a-z]+|(?:beginnt|beginnend|gultig|wirksam|besteht|startet)\s(?:am|ab|mit|zum)(?: dem)?|laufzeit ab|start date|commence(?:s|ment)?(?: date)?(?: on)?|starts on|effective (?:date|as of|from)|with effect from|eintrittsdatum|eintritt am|mit wirkung (?:vom|zum|ab)|ab dem|(?:eingestellt|tatig) (?:ab|zum)|erste lieferung|anschlusstermin|\b(?:aktivierung|wirksamwerden|wirksam|einzug|startschuss|vertragsstart|starttermin|start|eintritt|beitritt|arbeitsantritt|dienstantritt|inkrafttreten|in kraft|bezug|freischaltung|eroffnet|eroffnung|freigeschaltet|los geht(?:'?s| es)|erste[rns]? (?:unterricht|unterrichtstag|arbeitstag|tag|termin|stunde|einsatz|schultag|kurstag|mietstag|nutzungstag))\b(?:\s(?:ist|wird))?(?:\s(?:am|ab|zum|seit|der))?\s?:?|ubergabe(?:termin)?/g;
+    const START = /(?:vertrags|miet|versicherungs|liefer|ausbildungs|arbeits|leasing|nutzungs|pacht|leistungs|mitgliedschafts|kurs)?-?beginn\b|beginn (?:des|der) [a-z]+|(?:beginnt|beginnen|beginnend|gultig|wirksam|besteht|startet|starten)\s(?:wir\s)?(?:am|ab|mit|zum)(?: dem)?|laufzeit ab|start date|commence(?:s|ment)?(?: date)?(?: on)?|starts on|effective (?:date|as of|from)|with effect from|eintrittsdatum|eintritt am|mit wirkung (?:vom|zum|ab)|ab dem|(?:eingestellt|tatig) (?:ab|zum)|erste lieferung|anschlusstermin|\b(?:aktivierung|wirksamwerden|wirksam|einzug|startschuss|vertragsstart|starttermin|start|eintritt|beitritt|arbeitsantritt|dienstantritt|inkrafttreten|in kraft|bezug|freischaltung|eroffnet|eroffnung|freigeschaltet|los geht(?:'?s| es)|erste[rns]? (?:unterricht|unterrichtstag|arbeitstag|tag|termin|stunde|einsatz|schultag|kurstag|mietstag|nutzungstag))\b(?:\s(?:ist|wird))?(?:\s(?:am|ab|zum|seit|der))?\s?:?|ubergabe(?:termin)?/g;
     let begin = null;
     if (!isSale) {
       const options = labelled(rows, START, readDates).filter((o) => !rows.some((row) => row.page === (o.words[0] || {}).page && row.words.includes(o.words[0]) && isLeaving(row.fold, row.fold.length, row.fold.length))).map((o) => ({ ...o, points: (/ubergabe|ab dem/.test(o.label) ? 1 : 4) - o.step * 0.5 }));
@@ -2211,10 +2214,11 @@ const Insight = (() => {
   /** Lücken der Kurzfassung: { key, label, unreadable, boxes }. fields wird dabei um unleserliche Werte gekürzt. */
   function gapsIn(art, fields, results) {
     const gaps = [], has = (key) => fields.some((f) => f.key === key);
-    // Buchstabensalat zeigt die App nicht als Wert. Klar erkennbare Wörter mit kleinen Lücken bleiben stehen.
+    // Buchstabensalat zeigt die App nicht als Wert. Klar erkennbare Wörter mit kleinen Lücken bleiben stehen,
+    // ebenso Werte, die zwei Lesungen unabhängig voneinander gleich ergeben haben.
     for (let i = fields.length - 1; i >= 0; i--) {
       const f = fields[i], names = /^(?:titel|haendler|absender|partei)/.test(f.key);
-      if (f.sure || !f.boxes.length || !(f.clear < (names ? 12 : 25)) || (names && (f.seen || 0) > 1)) continue;
+      if (f.sure || !f.boxes.length || !(f.clear < (names ? 12 : 25)) || (f.seen || 0) > 1) continue;
       gaps.push({ key: f.key, label: f.label, unreadable: true, boxes: f.boxes });
       fields.splice(i, 1);
     }
